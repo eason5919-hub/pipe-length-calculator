@@ -345,6 +345,7 @@ startxref
 #dash .note{font-size:12px;color:#7a828d;margin-top:30px;padding-top:16px;border-top:1px solid #e4e0d9}
 #projname{font-size:12px;font-weight:500;color:#f3c9a3;background:rgba(180,105,47,.16);border:1px solid rgba(233,163,106,.3);border-radius:999px;padding:4px 12px;white-space:nowrap}
 #projname:empty{display:none}
+#dash .duser{color:#c9c4bb;font-size:12px;padding:0 4px;white-space:nowrap}
 </style>
 
 <div id="dash" hidden>
@@ -354,11 +355,28 @@ startxref
       <div class="dtools">
         <input type="search" id="dq" placeholder="Search name, client, site, job no.">
         <label class="btn">Restore backup<input type="file" id="dimp" accept=".json,.acmvproj" hidden></label>
+        <span id="duser" class="duser" hidden></span><button class="btn" id="dout" hidden>Sign out</button>
         <button class="btn" id="dclose" hidden>Back to drawing</button>
         <button class="btn primary" id="dnew">+ New project</button>
       </div>
     </div>
     <p class="dmsg" id="dmsg"></p>
+
+    <form class="pf" id="dlogin" hidden>
+      <h3>Sign in</h3>
+      <p class="muted small" style="margin:-6px 0 12px">Projects are shared with your team. Sign in once on this computer — it stays signed in.</p>
+      <div class="pg">
+        <label>Username<input id="lgEmail" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
+        <label>Password<input id="lgPass" type="password" autocomplete="current-password" required></label>
+      </div>
+      <div class="row"><button class="btn primary" type="submit" id="lgBtn">Sign in</button></div>
+    </form>
+
+    <div class="pf" id="dlocal" hidden>
+      <h3>Projects saved only on this computer</h3>
+      <p class="muted small" id="dlocalt" style="margin:-6px 0 12px"></p>
+      <div class="row" style="justify-content:flex-start"><button class="btn primary" id="dmove">Upload them to the shared list</button></div>
+    </div>
 
     <form class="pf" id="dform" hidden autocomplete="off">
       <h3 id="dformt">New project</h3>
@@ -381,7 +399,7 @@ startxref
       <p class="muted">Create a project, attach its drawing PDF once, and it opens with your floors, heights, scale and pipe colour already set every time after.</p>
       <button class="btn primary" id="dnew2">+ Create your first project</button>
     </div>
-    <p class="note">Projects are saved in this browser on this computer. Use <b>Backup</b> on a project to save a copy you can keep or move to another computer, then <b>Restore backup</b> to bring it back.</p>
+    <p class="note" id="dnote">Projects are saved in this browser on this computer. Use <b>Backup</b> on a project to save a copy you can keep or move to another computer, then <b>Restore backup</b> to bring it back.</p>
   </div>
 </div>
 
@@ -404,10 +422,71 @@ const dbp=new Promise((res,rej)=>{try{const r=indexedDB.open('acmv-projects',3);
     if(!db.objectStoreNames.contains('cache'))db.createObjectStore('cache',{keyPath:'id'});};
   r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
 async function tx(mode,fn,store='projects'){const db=await dbp;return new Promise((res,rej)=>{const t=db.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>res(r&&r.result);t.onerror=t.onabort=()=>rej(t.error)})}
-const getAll=()=>tx('readonly',s=>s.getAll()),get=id=>tx('readonly',s=>s.get(id)),put=p=>tx('readwrite',s=>s.put(p)),del=id=>tx('readwrite',s=>s.delete(id));
+const lAll=()=>tx('readonly',s=>s.getAll()),lGet=id=>tx('readonly',s=>s.get(id)),lPut=p=>tx('readwrite',s=>s.put(p)),lDel=id=>tx('readwrite',s=>s.delete(id));
 const getCache=id=>tx('readonly',s=>s.get(id),'cache'),putCache=c=>tx('readwrite',s=>s.put(c),'cache'),delCache=id=>tx('readwrite',s=>s.delete(id),'cache').catch(()=>{});
-const getFile=id=>tx('readonly',s=>s.get(id),'files').then(r=>r&&r.blob),putFile=(id,blob)=>tx('readwrite',s=>s.put({id,blob}),'files'),delFile=id=>tx('readwrite',s=>s.delete(id),'files');
+const lGetFile=id=>tx('readonly',s=>s.get(id),'files').then(r=>r&&r.blob),lPutFile=(id,blob)=>tx('readwrite',s=>s.put({id,blob}),'files'),lDelFile=id=>tx('readwrite',s=>s.delete(id),'files');
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
+
+/* local store: everything in this browser */
+const local={
+  all:lAll,get:lGet,put:lPut,
+  update:async(id,f)=>{const p=await lGet(id);if(p){Object.assign(p,f);await lPut(p)}},
+  del:async id=>{await lDel(id);await lDelFile(id).catch(()=>{})},
+  getFile:id=>lGetFile(id),putFile:lPutFile,delFile:id=>lDelFile(id).catch(()=>{})
+};
+
+/* ---- shared store: Supabase (projects table + private 'drawings' bucket). Leave SB.url empty to use local only. ---- */
+const SB={url:'https://ttaleyrurhehcenfndfh.supabase.co',key:'sb_publishable_RQ_tfKw4FLkTLmLcKX31RA_Hs0Kwtoj'};
+const CLOUD=!!SB.url;
+let sess=null,refreshing=null;
+try{sess=JSON.parse(localStorage.getItem('acmv-sb-session')||'null')}catch(e){}
+function setSess(s){sess=s;try{s?localStorage.setItem('acmv-sb-session',JSON.stringify(s)):localStorage.removeItem('acmv-sb-session')}catch(e){}}
+class SignedOut extends Error{}
+async function authToken(body,grant){
+  const r=await fetch(SB.url+'/auth/v1/token?grant_type='+grant,{method:'POST',headers:{apikey:SB.key,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error_description||j.msg||j.message||('Sign-in failed ('+r.status+')'));
+  setSess({access:j.access_token,refresh:j.refresh_token,exp:Date.now()+(j.expires_in||3600)*1000-60000,email:j.user&&j.user.email||(sess&&sess.email)||''});
+}
+async function token(){
+  if(!sess)throw new SignedOut('Please sign in');
+  if(Date.now()>sess.exp){
+    refreshing=refreshing||authToken({refresh_token:sess.refresh},'refresh_token').catch(e=>{setSess(null);throw new SignedOut('Session expired — please sign in again')}).finally(()=>{refreshing=null});
+    await refreshing;
+  }
+  return sess.access;
+}
+async function sb(path,opt={}){
+  const t=await token();
+  const r=await fetch(SB.url+path,{...opt,headers:{apikey:SB.key,Authorization:'Bearer '+t,...(opt.headers||{})}});
+  if(r.status===401){setSess(null);throw new SignedOut('Session expired — please sign in again')}
+  if(!r.ok){const m=await r.text().catch(()=>'');let j={};try{j=JSON.parse(m)}catch(e){}throw new Error(j.message||j.error||m||('Server error '+r.status))}
+  return r;
+}
+const KEYMAP={createdAt:'created_at',updatedAt:'updated_at',openedAt:'opened_at'};
+const toRow=f=>Object.fromEntries(Object.entries(f).filter(([k])=>k!=='id'||true).map(([k,v])=>[KEYMAP[k]||k,v===undefined?null:v]));
+const fromRow=r=>r&&({id:r.id,name:r.name,ref:r.ref||'',client:r.client||'',site:r.site||'',notes:r.notes||'',createdAt:r.created_at,updatedAt:r.updated_at,openedAt:r.opened_at,file:r.file,thumb:r.thumb||'',summary:r.summary,state:r.state});
+const ROWKEYS=['id','name','ref','client','site','notes','createdAt','updatedAt','openedAt','file','thumb','summary','state'];
+const pick=p=>Object.fromEntries(ROWKEYS.filter(k=>k in p).map(k=>[k,p[k]]));
+const fpath=id=>'drawings/'+encodeURIComponent(id)+'.pdf';
+const cloud={
+  all:async()=>(await (await sb('/rest/v1/projects?select=id,name,ref,client,site,notes,created_at,updated_at,opened_at,file,thumb,summary&order=updated_at.desc')).json()).map(fromRow),
+  get:async id=>fromRow((await (await sb('/rest/v1/projects?select=*&id=eq.'+encodeURIComponent(id))).json())[0]),
+  put:async p=>{await sb('/rest/v1/projects',{method:'POST',headers:{'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(toRow(pick(p)))})},
+  update:async(id,f)=>{await sb('/rest/v1/projects?id=eq.'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json',Prefer:'return=minimal'},body:JSON.stringify(toRow(pick(f)))})},
+  del:async id=>{await sb('/rest/v1/projects?id=eq.'+encodeURIComponent(id),{method:'DELETE'});await cloud.delFile(id)},
+  /* PDFs: downloaded once per computer, then kept in this browser */
+  getFile:async(id,size)=>{
+    const b=await lGetFile(id).catch(()=>null);if(b&&(!size||b.size===size))return b;
+    status('Downloading drawing…');
+    const blob=await (await sb('/storage/v1/object/authenticated/'+fpath(id))).blob();
+    lPutFile(id,blob).catch(()=>{});return blob},
+  putFile:async(id,blob)=>{
+    await sb('/storage/v1/object/'+fpath(id),{method:'POST',headers:{'Content-Type':'application/pdf','x-upsert':'true'},body:blob});
+    await lPutFile(id,blob).catch(()=>{})},
+  delFile:async id=>{await sb('/storage/v1/object/drawings',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:[encodeURIComponent(id)+'.pdf']})}).catch(()=>{});await lDelFile(id).catch(()=>{})}
+};
+const S=CLOUD?cloud:local;
 
 let cur=null,loadedId=null,restoring=false,ours=false,manualFile=null,editId=null,saveAsFile=false,all=[];
 
@@ -456,8 +535,9 @@ function queueSave(){if(restoring||!cur||loadedId!==cur.id||!window.__app||!wind
 async function saveNow(withThumb){
   if(!cur||loadedId!==cur.id)return;
   try{const snap=snapshot(),key=JSON.stringify(snap);if(!withThumb&&key===lastSaved)return;
-    const p=await get(cur.id);if(!p)return;Object.assign(p,snap,{updatedAt:Date.now()});lastSaved=key;if(withThumb||!p.thumb)p.thumb=thumb()||p.thumb;await put(p);setHdr('saved '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}))}
-  catch(e){setHdr('NOT saved');status('Could not save project: '+(e&&e.message||e),true)}
+    const f={...snap,updatedAt:Date.now()};if(withThumb){const t=thumb();if(t)f.thumb=t}
+    await S.update(cur.id,f);lastSaved=key;setHdr('saved '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}))}
+  catch(e){setHdr('NOT saved');status('Could not save project: '+(e&&e.message||e),true);if(e instanceof SignedOut)showDash()}
 }
 ['change','click','mouseup','keyup'].forEach(ev=>window.addEventListener(ev,e=>{if(e.target&&e.target.closest&&e.target.closest('#dash'))return;queueSave()},true));
 
@@ -466,9 +546,9 @@ $('file').addEventListener('change',async e=>{
   if(ours)return;const f=e.target.files[0];if(!f)return;
   manualFile=f;
   if(cur){
-    const p=await get(cur.id);
+    const p=await S.get(cur.id);
     const ok=!p.file||confirm(`Replace the drawing saved in project "${cur.name}" with "${f.name}"?\n\nFloor heights, scale and pipe links saved for the old drawing will be cleared.`);
-    if(ok){await putFile(cur.id,f);p.file={name:f.name,size:f.size};p.state=null;p.summary=null;p.thumb='';p.updatedAt=Date.now();await put(p);
+    if(ok){status('Uploading '+f.name+' to the shared project…');await S.putFile(cur.id,f);p.file={name:f.name,size:f.size};await S.update(cur.id,{file:p.file,state:null,summary:null,thumb:'',updatedAt:Date.now()});
       await delCache(cur.id);
       restoring=true;let okRead=false;try{await waitRead();okRead=true}catch(err){}finally{restoring=false}
       loadedId=cur.id;manualFile=null;if(okRead)buildCache(cur.id,p.file);await saveNow(true);return}
@@ -486,12 +566,22 @@ async function buildCache(id,fileMeta){
     await putCache({id,v:CACHE_V,name:fileMeta.name,size:fileMeta.size,pages});
   }catch(e){console.warn('Page cache not saved',e)}
 }
+/* release the drawing that is open now before loading another one */
+let myDoc=null;
+function releaseCurrent(){
+  const A=window.__app;if(!A)return;
+  try{for(const pg of A.pages)pg.page&&pg.page.cleanup&&pg.page.cleanup()}catch(e){}
+  try{const t=A.pages[0]&&A.pages[0].page&&A.pages[0].page._transport;if(t&&t!==(myDoc&&myDoc._transport))t.destroy()}catch(e){}
+  try{myDoc&&myDoc.destroy()}catch(e){}myDoc=null;
+}
 async function fastOpen(p,blob){
   const c=await getCache(p.id),lib=globalThis.pdfjsLib,A=window.__app;
   if(!c||c.v!==CACHE_V||!p.state||!lib||!lib.getDocument||!A||!p.file||c.size!==p.file.size||c.name!==p.file.name)return false;
   status('Opening '+p.file.name+'…');
+  releaseCurrent();
   const doc=await lib.getDocument({data:new Uint8Array(await blob.arrayBuffer()),isEvalSupported:false}).promise;
-  if(doc.numPages!==c.pages.length)return false;
+  if(doc.numPages!==c.pages.length){doc.destroy();return false}
+  myDoc=doc;
   const list=[];
   for(const cp of c.pages){const page=await doc.getPage(cp.n);
     list.push({n:cp.n,page,vp:page.getViewport({scale:1}),data:cp.data,mmPerPt:cp.mmPerPt,scaleNote:cp.scaleNote,floor:cp.floor,level:null,include:false})}
@@ -504,16 +594,18 @@ async function fastOpen(p,blob){
 
 /* ---- open a project ---- */
 async function openProject(id){
-  const p=await get(id);if(!p)return;
+  let p;try{p=await S.get(id)}catch(e){msg('Could not open: '+(e&&e.message||e),true);if(e instanceof SignedOut)render();return}
+  if(!p){msg('That project no longer exists.',true);render();return}
   cur={id:p.id,name:p.name};hideDash();setHdr();
-  p.openedAt=Date.now();put(p).catch(()=>{});
+  S.update(id,{openedAt:Date.now()}).catch(()=>{});
   if(loadedId===id)return;
   if(!p.file){loadedId=null;status('This project has no drawing yet — click "Upload drawing (PDF)" and it will be saved to the project.');return}
   restoring=true;manualFile=null;
   try{
-    const blob=await getFile(id);if(!blob)throw new Error('the saved PDF is missing — upload it again');
+    const blob=await S.getFile(id,p.file.size);if(!blob)throw new Error('the saved PDF is missing — upload it again');
     let fast=false;try{fast=await fastOpen(p,blob)}catch(e){console.warn('Fast open failed, reading PDF instead',e);fast=false}
     if(!fast){
+      releaseCurrent();
       await loadPdf(new File([blob],p.file.name,{type:'application/pdf'}));
       buildCache(id,p.file);
       if(p.state)await apply(p.state);
@@ -533,7 +625,17 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('dash').hidden&&
 const msg=(t,bad)=>{$('dmsg').textContent=t||'';$('dmsg').classList.toggle('err',!!bad)};
 
 async function render(){
-  try{all=await getAll()}catch(e){msg('Projects cannot be saved in this browser (it may be in private/incognito mode). '+(e&&e.message||''),true);all=[]}
+  const signedIn=!CLOUD||!!sess;
+  $('dlogin').hidden=signedIn;$('dnew').hidden=!signedIn;$('dimp').parentElement.hidden=!signedIn;$('dq').hidden=!signedIn;
+  $('duser').hidden=$('dout').hidden=!(CLOUD&&sess);$('duser').textContent=sess?(String(sess.email)==='youngtech22@gmail.com'?'youngtech':String(sess.email).replace(/@youngtech\.app$/,'')):'';
+  $('dnote').innerHTML=CLOUD?'Projects and drawings are shared with everyone who signs in, and stored privately in your Supabase project. Each computer downloads a drawing once and keeps a copy for fast opening.':$('dnote').innerHTML;
+  if(!signedIn){all=[];$('dclose').hidden=true;$('dgrid').innerHTML='';$('dempty').hidden=true;$('dlocal').hidden=true;$('dcount').textContent='Sign in to see your team\'s projects';$('lgEmail').focus();return}
+  $('dcount').textContent='Loading…';
+  try{all=await S.all()}catch(e){
+    if(e instanceof SignedOut){msg(e.message,true);return render()}
+    msg(CLOUD?'Could not load the shared projects — check your internet connection. ('+(e&&e.message||e)+')':'Projects cannot be saved in this browser (it may be in private/incognito mode). '+(e&&e.message||''),true);all=[]}
+  if(CLOUD){const loc=await lAll().catch(()=>[]);$('dlocal').hidden=!loc.length;
+    $('dlocalt').textContent=loc.length+' project'+(loc.length>1?'s are':' is')+' saved only in this browser ('+loc.map(p=>p.name).join(', ')+'). Upload them so everyone can see them.'}
   all.sort((a,b)=>(b.openedAt||b.updatedAt||0)-(a.openedAt||a.updatedAt||0));
   const q=$('dq').value.trim().toLowerCase();
   const list=all.filter(p=>!q||[p.name,p.client,p.site,p.ref,p.file&&p.file.name].join(' ').toLowerCase().includes(q));
@@ -556,8 +658,8 @@ $('dq').oninput=render;
 $('dgrid').addEventListener('click',async e=>{
   const card=e.target.closest('.card');if(!card)return;const id=card.dataset.id,p=all.find(x=>x.id===id);if(!p)return;
   if(e.target.closest('[data-del]')){
-    if(!confirm(`Delete project "${p.name}" and its saved drawing from this browser?\n\nThis cannot be undone. Make a Backup first if you may need it.`))return;
-    await del(id);await delFile(id).catch(()=>{});await delCache(id);if(cur&&cur.id===id){cur=null;loadedId=null;setHdr()}msg('Deleted "'+p.name+'".');render();return}
+    if(!confirm(`Delete project "${p.name}" and its saved drawing${CLOUD?' for EVERYONE':' from this browser'}?\n\nThis cannot be undone. Make a Backup first if you may need it.`))return;
+    try{await S.del(id)}catch(err){msg('Could not delete: '+(err&&err.message||err),true);return}await delCache(id);if(cur&&cur.id===id){cur=null;loadedId=null;setHdr()}msg('Deleted "'+p.name+'".');render();return}
   if(e.target.closest('[data-edit]')){openForm(p);return}
   if(e.target.closest('[data-bak]')){backup(p);return}
   if(e.target.closest('[data-open]'))openProject(id);
@@ -578,11 +680,11 @@ $('dform').onsubmit=async e=>{
   e.preventDefault();const name=$('pfName').value.trim();if(!name)return;
   const meta={name,ref:$('pfRef').value.trim(),client:$('pfClient').value.trim(),site:$('pfSite').value.trim(),notes:$('pfNotes').value.trim()};
   try{
-    if(editId){const p=await get(editId);Object.assign(p,meta,{updatedAt:Date.now()});await put(p);if(cur&&cur.id===editId){cur.name=name;setHdr()}
+    if(editId){await S.update(editId,{...meta,updatedAt:Date.now()});if(cur&&cur.id===editId){cur.name=name;setHdr()}
       $('dform').hidden=true;msg('Saved "'+name+'".');render();return}
     const f=saveAsFile?manualFile:$('pfFile').files[0];
     const p={id:newId(),...meta,createdAt:Date.now(),updatedAt:Date.now(),openedAt:Date.now(),file:f?{name:f.name,size:f.size}:null,state:null,summary:null,thumb:''};
-    if(f)await putFile(p.id,f);await put(p);$('dform').hidden=true;
+    if(f){msg('Uploading '+f.name+'…');await S.putFile(p.id,f)}await S.put(p);msg('');$('dform').hidden=true;
     if(saveAsFile&&f&&window.__app&&window.__app.pages.length){cur={id:p.id,name};loadedId=p.id;manualFile=null;hideDash();await saveNow(true);buildCache(p.id,p.file);status(`Saved as project "${name}".`);return}
     openProject(p.id);
   }catch(err){msg('Could not save: '+(err&&err.message||err),true)}
@@ -592,7 +694,7 @@ $('dform').onsubmit=async e=>{
 const toB64=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=()=>rej(r.error);r.readAsDataURL(b)});
 async function backup(p){
   msg('Preparing backup of "'+p.name+'"…');
-  try{const o={format:'acmv-pipe-project',version:1,...p,file:p.file?{name:p.file.name,size:p.file.size,data:await toB64(await getFile(p.id))}:null};
+  try{const full=await S.get(p.id)||p;const o={format:'acmv-pipe-project',version:1,...full,file:p.file?{name:p.file.name,size:p.file.size,data:await toB64(await S.getFile(p.id,p.file.size))}:null};
     const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(o)],{type:'application/json'}));
     a.download=(p.name.replace(/[^\w\- ]+/g,'').trim()||'project')+'.acmvproj';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
     msg('Backup downloaded: '+a.download+'. Keep it somewhere safe (e.g. the project folder or OneDrive).')}catch(e){msg('Backup failed: '+(e&&e.message||e),true)}
@@ -601,12 +703,38 @@ $('dimp').onchange=async()=>{
   const f=$('dimp').files[0];$('dimp').value='';if(!f)return;
   try{const o=JSON.parse(await f.text());if(o.format!=='acmv-pipe-project')throw new Error('This is not a project backup file.');
     let blob=null;if(o.file&&o.file.data){const bin=atob(o.file.data),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);blob=new Blob([u],{type:'application/pdf'})}
-    const exists=await get(o.id);
+    const exists=await S.get(o.id);
     if(exists&&!confirm(`Project "${exists.name}" already exists here. Replace it with the backup?`))o.id=newId();
     const p={id:String(o.id),name:String(o.name||'Restored project'),ref:o.ref||'',client:o.client||'',site:o.site||'',notes:o.notes||'',createdAt:o.createdAt||Date.now(),updatedAt:o.updatedAt||Date.now(),openedAt:Date.now(),
       file:blob?{name:String(o.file.name||'drawing.pdf'),size:blob.size}:null,state:o.state||null,summary:o.summary||null,thumb:typeof o.thumb==='string'?o.thumb:''};
-    if(blob)await putFile(p.id,blob);await delCache(p.id);await put(p);if(loadedId===p.id)loadedId=null;msg('Restored "'+p.name+'".');render();
+    if(blob){msg('Uploading drawing…');await S.putFile(p.id,blob)}await delCache(p.id);await S.put(p);if(loadedId===p.id)loadedId=null;msg('Restored "'+p.name+'".');render();
   }catch(e){msg('Could not restore: '+(e&&e.message||e),true)}
+};
+
+/* ---- sign in / out ---- */
+$('dlogin').onsubmit=async e=>{
+  e.preventDefault();$('lgBtn').disabled=true;msg('Signing in…');
+  /* short usernames → the Supabase login email (add staff here); a full email also works */
+  const USERS={youngtech:'youngtech22@gmail.com'};
+  const u=$('lgEmail').value.trim().toLowerCase(),email=u.includes('@')?u:(USERS[u]||u+'@youngtech.app');
+  try{await authToken({email,password:$('lgPass').value},'password');$('lgPass').value='';msg('');render()}
+  catch(err){msg(/invalid/i.test(err.message)?'Wrong username or password.':'Could not sign in: '+err.message,true)}
+  finally{$('lgBtn').disabled=false}
+};
+$('dout').onclick=async()=>{
+  try{if(sess)await fetch(SB.url+'/auth/v1/logout',{method:'POST',headers:{apikey:SB.key,Authorization:'Bearer '+sess.access}})}catch(e){}
+  setSess(null);cur=null;loadedId=null;setHdr();msg('Signed out.');render();
+};
+/* ---- move projects saved only in this browser up to the shared list ---- */
+$('dmove').onclick=async()=>{
+  const loc=await lAll().catch(()=>[]);if(!loc.length)return;$('dmove').disabled=true;let ok=0;
+  try{for(const p of loc){msg(`Uploading "${p.name}" (${ok+1} of ${loc.length})…`);
+      const blob=await lGetFile(p.id).catch(()=>null);
+      if(blob)await cloud.putFile(p.id,blob);
+      await cloud.put(p);await lDel(p.id);ok++}
+    msg(ok+' project(s) uploaded to the shared list.')}
+  catch(e){msg('Upload stopped: '+(e&&e.message||e)+(ok?` (${ok} uploaded)`:''),true)}
+  finally{$('dmove').disabled=false;render()}
 };
 
 showDash();
