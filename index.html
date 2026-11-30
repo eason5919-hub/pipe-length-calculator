@@ -580,7 +580,8 @@ function snapshot(){
     state:{pages:A.pages.map(p=>({n:p.n,floor:p.floor,level:p.level,include:p.include,mmPerPt:p.mmPerPt,scaleNote:p.scaleNote})),
       ut:{styleKey:ut.styleKey,links:ut.links,kinds:ut.kinds,names:ut.names,tab:ut.tab},
       opts:Object.fromEntries(OPTS.map(k=>[k,$(k).value])),fade:$('fade').value,page:pg,
-      schedMap:SC.map&&cur&&SC.pid===cur.id?{...SC.map,file:SC.file}:null},
+      schedMap:SC.map&&cur&&SC.pid===cur.id?{...SC.map,file:SC.file}:null,
+      schedAuto:cur&&SC.pid===cur.id&&SC.autoNamed&&Object.keys(SC.autoNamed).length?{file:SC.file,items:SC.autoNamed}:null},
     summary:m?{total:m.totH+m.totV,h:m.totH,v:m.totV,units:m.rows.length,systems:m.comps.length,pages:A.pages.length,incl:A.pages.filter(p=>p.include).length,unknown:!!(m.unknownScale||m.unknownLevel)}:null}));
 }
 async function apply(st){
@@ -1064,10 +1065,11 @@ function runCheck(){
   if(!SC.textHit||SC.textKey!==tkey||SC.textData!==d){
     const th=new Map();
     for(const p of pages){const tx=p.data&&p.data.texts;if(!tx)continue;
-      for(const t of tx)for(const w0 of String(t.text||'').toUpperCase().split(/\s+/)){const w=normTag(w0);if(w.length<5||!TAGRE.test(w)||!/\d/.test(w))continue;
-        const k=lookup(iuIdx,w,P);if(k){const a=th.get(k)||[];if(!a.includes(p))a.push(p);th.set(k,a)}}}
+      for(const t of tx){const T=String(t.text||'').toUpperCase(),L=T.length||1;let pos=0;
+        for(const w0 of T.split(/\s+/)){if(!w0)continue;const at=T.indexOf(w0,pos);pos=at+w0.length;const w=normTag(w0);if(w.length<5||!TAGRE.test(w)||!/\d/.test(w))continue;
+          const k=lookup(iuIdx,w,P);if(k){const a=th.get(k)||[];a.push({p,x:t.x+(t.x2-t.x)*at/L,x2:t.x+(t.x2-t.x)*pos/L,y:t.y});th.set(k,a)}}}}
     SC.textHit=th;SC.textKey=tkey;SC.textData=d}
-  for(const [k,a] of SC.textHit){const u=res.units.get(k);if(u&&u.st==='missing')u.textPages=a}
+  for(const [k,a] of SC.textHit){const u=res.units.get(k);if(u&&u.st==='missing'){u.textPos=a;u.textPages=[...new Set(a.map(x=>x.p))]}}
   /* per outdoor unit counts */
   res.ou=ouList.map(o=>{const us=[...res.units.values()].filter(u=>u.r.ou===o);
     const drawn=[...res.units.values()].filter(u=>u.drawOu===o).length;
@@ -1075,12 +1077,25 @@ function runCheck(){
   return res;
 }
 
-/* follow the schedule: name each compressor on the drawing after the outdoor unit that most of its aircon are on in the schedule */
-function autoNameComps(R){
-  const A=window.__app;if(!A||!A.model||!R||R.noModel)return false;SC.autoNamed=SC.autoNamed||{};let ch=0;
+/* follow the schedule.
+   compressors: one labelled with something that is not an outdoor tag in the schedule (e.g. a PAU tag, "End 3") is named after
+   the outdoor unit most of its aircon are on (2+ aircon, over 60%). One already labelled with a schedule outdoor tag is never renamed
+   by itself — a stronger disagreement is only suggested.
+   aircon: a schedule tag that is written on the drawing but too far from its pipe end is given to the untagged pipe end nearest to it. */
+const endDist=(t,e)=>Math.hypot(Math.max(t.x-e.x,0,e.x-t.x2),t.y-e.y);
+function autoFollow(R){
+  const A=window.__app;if(!A||!A.model||!R||R.noModel)return false;const AN=SC.autoNamed||(SC.autoNamed={}),N=A.G().names;let ch=0;
   for(const c of R.comps){const k=c.c.key;
-    if(!c.guess||c.guessN*2<=c.n||c.tag===c.guess||SC.autoNamed[k])continue;
-    SC.autoNamed[k]={from:c.c.name,to:c.guess,n:c.guessN,of:c.n,floor:c.c.page.floor};A.G().names[k]=c.guess;ch++}
+    if(AN[k]||c.tag||!c.guess||c.guessN<2||c.guessN<=c.n*0.6)continue;
+    AN[k]={kind:'comp',from:c.c.name,to:c.guess,prev:N[k]??null,n:c.guessN,of:c.n,floor:c.c.page.floor};N[k]=c.guess;ch++}
+  const maxR=Math.max(60,(Number($('tagdist').value)||30)*3),ends=A.model.ends||[],cands=[];
+  for(const [tag,u] of R.units){if(u.st!=='missing'||!u.textPos)continue;
+    for(const t of u.textPos){
+      let near=null,nd=1e9;for(const e of ends){if(e.page!==t.p)continue;const dd=endDist(t,e);if(dd<nd){nd=dd;near=e}}
+      if(near&&near.kind==='unit'&&/^End \d+$/.test(near.name)&&!AN[near.key]&&nd<=maxR)cands.push([nd,tag,near])}}
+  cands.sort((x,y)=>x[0]-y[0]);const uT=new Set(),uE=new Set();
+  for(const [dd,tag,e] of cands){if(uT.has(tag)||uE.has(e.key))continue;uT.add(tag);uE.add(e.key);
+    AN[e.key]={kind:'unit',from:e.name,to:tag,prev:N[e.key]??null,floor:e.page.floor,d:Math.round(dd)};N[e.key]=tag;ch++}
   if(ch){A.recompute();queueSave()}
   return ch>0}
 function readInfo(d){
@@ -1115,7 +1130,7 @@ function renderCheck(){
   if(!d)return;
   if(!d.rows.length){el.className='bad';el.innerHTML=head()+'<p style="margin:6px 0 0;color:#b42318">'+(SC.lines&&SC.lines.length?'No indoor unit tags could be read from this schedule. Open “Check what was read” and pick the indoor and outdoor columns.':'This schedule has no readable text — it looks like a scanned picture. Ask for the PDF exported from Excel/CAD (or print the Excel file to PDF).')+'</p>'+(SC.lines&&SC.lines.length?readInfo(d):'');return}
   const R=runCheck(),P=d.prefix,U=[...R.units.values()];
-  if(autoNameComps(R))return;   /* compressors renamed: the calculator recomputes and this check runs again */
+  if(autoFollow(R))return;   /* names changed: the calculator recomputes and this check runs again */
   const cnt=k=>U.filter(u=>u.st===k).length;
   const nOk=cnt('ok'),nWrong=cnt('wrong'),nNo=cnt('nolink'),nMiss=cnt('missing'),nComp=cnt('compname');
   const totalQ=d.rows.reduce((s,r)=>s+r.qty,0);
@@ -1134,10 +1149,16 @@ function renderCheck(){
     (R.unnamed.length?`<span class="chip y">⚠ ${R.unnamed.length} aircon without tag</span>`:'')+
     (R.dupes.length?`<span class="chip y">⚠ ${R.dupes.length} found twice</span>`:'')+`</div>`;
   /* compressors that are not named with a schedule tag: one-click fix */
-  const auto=Object.values(SC.autoNamed||{});
-  if(auto.length)h+=`<div class="fix" style="background:#f2f8f4;border-color:#cfe6d6"><b>Compressors named from the schedule's outdoor tag</b>`+auto.map(a=>`<div style="margin-top:3px">${esc(a.floor)}: ${esc(a.from)} → <b>${esc(shortT(a.to,P))}</b> <span class="muted">(${a.n} of its ${a.of} aircon are on it in the schedule)</span></div>`).join('')+`<div class="muted" style="margin-top:3px">To change one, rename it in the <b>Pipe ends</b> tab.</div></div>`;
-  const fixes=R.comps.filter(c=>!c.tag&&c.guess&&!(SC.autoNamed||{})[c.c.key]);
-  if(fixes.length)h+=`<div class="fix"><b>Name the compressors</b> so they can be checked:`+fixes.map(c=>`<div style="margin-top:4px">${esc(c.c.page.floor)}: <b>${esc(c.c.name)}</b> → ${c.guessN} of its ${c.n} aircon are on <b>${esc(c.guess)}</b><button class="btn" data-fix="${esc(c.c.key)}" data-tag="${esc(c.guess)}">Name it ${esc(shortT(c.guess,P))}</button></div>`).join('')+`</div>`;
+  const A0=window.__app,AN=SC.autoNamed||{},live=Object.entries(AN).filter(([k,a])=>!a.undone);
+  const cA=live.filter(([k,a])=>a.kind==='comp'),uA=live.filter(([k,a])=>a.kind==='unit');
+  if(live.length)h+=`<div class="fix" style="background:#f2f8f4;border-color:#cfe6d6"><b>Changed to follow the schedule</b>`+
+    cA.map(([k,a])=>`<div style="margin-top:3px">Compressor ${esc(a.floor)}: ${esc(a.from)} → <b>${esc(shortT(a.to,P))}</b> <span class="muted">(${a.n} of its ${a.of} aircon are on it in the schedule)</span><button class="btn" data-undo="${esc(k)}">Undo</button></div>`).join('')+
+    (uA.length?`<div style="margin-top:3px">${uA.length} aircon pipe end${uA.length>1?'s':''} named from the tag written next to ${uA.length>1?'them':'it'}: `+uA.slice(0,SC.showAllAuto?1e9:6).map(([k,a])=>`<span style="white-space:nowrap">${esc(a.from)} → <b>${esc(shortT(a.to,P))}</b> <a href="#" data-undo="${esc(k)}" style="color:#7a828d">undo</a></span>`).join(' · ')+(uA.length>6&&!SC.showAllAuto?` <a href="#" data-sc="allauto">+${uA.length-6} more</a>`:'')+`</div>`:'')+
+    `<div class="muted" style="margin-top:3px">You can also rename any pipe end in the <b>Pipe ends</b> tab.</div></div>`;
+  const sugg=R.comps.filter(c=>!AN[c.c.key]&&c.guess&&c.guess!==c.tag&&(!c.tag||(c.guessN>=3&&c.guessN>=c.n*0.75)));
+  if(sugg.length)h+=`<div class="fix"><b>Check these compressors</b>`+sugg.map(c=>`<div style="margin-top:4px">${esc(c.c.page.floor)}: <b>${esc(c.c.name)}</b> — ${c.guessN} of its ${c.n} aircon are on <b>${esc(shortT(c.guess,P))}</b> in the schedule<button class="btn" data-fix="${esc(c.c.key)}" data-tag="${esc(c.guess)}">Rename to ${esc(shortT(c.guess,P))}</button></div>`).join('')+`</div>`;
+  const overridden=A0&&A0.model?A0.model.comps.filter(c=>A0.G().names[c.key]!=null&&!(AN[c.key]&&!AN[c.key].undone)):[];
+  if(overridden.length)h+=`<div class="fix" style="background:#fff;border-color:#e4e0d9">${overridden.length} compressor name${overridden.length>1?'s were':' was'} changed earlier (${overridden.map(c=>esc(shortT(c.name,P))).join(', ')}).<button class="btn" data-sc="resetcomp">Reset compressor names to the drawing labels</button></div>`;
   const row=(cls,pg,cells)=>`<tr class="${cls}"${pg?` data-pg="${pg}"`:''}>${cells.map(c=>`<td>${c}</td>`).join('')}</tr>`;
   const loc=u=>u.row?esc(u.row.e.page.floor):'';
   let det='';
@@ -1158,10 +1179,17 @@ function renderCheck(){
 schkEl.addEventListener('toggle',e=>{if(e.target.tagName==='DETAILS'){if(e.target.classList.contains('rd'))SC.rdOpen=e.target.open;else SC.open=e.target.open}},true);
 schkEl.addEventListener('click',async e=>{
   const mb2=e.target.closest('button[data-map]');if(mb2){if(mb2.dataset.map==='all'){SC.showAll=true;renderCheck()}else if(mb2.dataset.map==='auto')remap(null);return}
-  const b=e.target.closest('[data-sc],[data-fix],tr[data-pg]');if(!b)return;
+  const b=e.target.closest('[data-sc],[data-fix],[data-undo],tr[data-pg]');if(!b)return;
   if(b.dataset.sc==='view'){if(cur)openSched(cur.id);return}
   if(b.dataset.sc==='csv'){checkCsv();return}
   if(b.dataset.fix){const A=window.__app;A.G().names[b.dataset.fix]=b.dataset.tag;A.recompute();queueSave();return}
+  if(b.dataset.sc==='allauto'){e.preventDefault();SC.showAllAuto=true;renderCheck();return}
+  if(b.dataset.sc==='resetcomp'){const A=window.__app,AN=SC.autoNamed||{};
+    if(!confirm('Put every compressor back to the name written on the drawing?\\n\\nThen only compressors with no outdoor-unit tag from the schedule are renamed automatically.'))return;
+    for(const c of A.model.comps){delete A.G().names[c.key];if(AN[c.key]&&AN[c.key].kind==='comp')delete AN[c.key]}
+    A.recompute();queueSave();return}
+  if(b.dataset.undo){e.preventDefault();const A=window.__app,a=(SC.autoNamed||{})[b.dataset.undo];if(!a)return;
+    if(a.prev==null)delete A.G().names[b.dataset.undo];else A.G().names[b.dataset.undo]=a.prev;a.undone=true;A.recompute();queueSave();return}
   if(b.dataset.pg){const A=window.__app,n=Number(b.dataset.pg);if(A&&n)A.showPage(n)}
 });
 function checkCsv(){
@@ -1180,7 +1208,9 @@ async function loadSchedule(){
   const id=cur.id,sig=SC.sig;SC.loading=true;SC.err='';SC.data=null;renderCheck();
   try{const b=await S.getSched(id);const lines=await readPdfLines(b);if(SC.sig!==sig)return;
     const p=await S.get(id).catch(()=>null),sm=p&&p.state&&p.state.schedMap,file=scheds[id]&&scheds[id].name;
-    SC.lines=lines;SC.pid=id;SC.file=file;SC.showAll=false;SC.map=sm&&sm.file===file?{iu:sm.iu,ou:sm.ou}:null;
+    const sa=p&&p.state&&p.state.schedAuto;
+    SC.lines=lines;SC.pid=id;SC.file=file;SC.showAll=false;SC.showAllAuto=false;SC.map=sm&&sm.file===file?{iu:sm.iu,ou:sm.ou}:null;
+    SC.autoNamed=sa&&sa.file===file&&sa.items?sa.items:{};
     SC.data=interpretSchedule(lines,SC.map)}
   catch(e){if(SC.sig!==sig)return;SC.err='Could not read the equipment schedule: '+(e&&e.message||e)}
   finally{if(SC.sig===sig){SC.loading=false;SC.modelRef=null;renderCheck()}}
