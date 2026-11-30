@@ -1075,6 +1075,14 @@ function runCheck(){
   return res;
 }
 
+/* follow the schedule: name each compressor on the drawing after the outdoor unit that most of its aircon are on in the schedule */
+function autoNameComps(R){
+  const A=window.__app;if(!A||!A.model||!R||R.noModel)return false;SC.autoNamed=SC.autoNamed||{};let ch=0;
+  for(const c of R.comps){const k=c.c.key;
+    if(!c.guess||c.guessN*2<=c.n||c.tag===c.guess||SC.autoNamed[k])continue;
+    SC.autoNamed[k]={from:c.c.name,to:c.guess,n:c.guessN,of:c.n,floor:c.c.page.floor};A.G().names[k]=c.guess;ch++}
+  if(ch){A.recompute();queueSave()}
+  return ch>0}
 function readInfo(d){
   const ous=new Set(d.rows.map(r=>r.ou).filter(Boolean)).size;
   const how=d.iuName?` · indoor tags from <b>${esc(d.iuName)}</b>, outdoor from ${d.ouName?'<b>'+esc(d.ouName)+'</b>':d.groups?'the group headings':'<b style="color:#b42318">nowhere</b>'}`:'';
@@ -1107,6 +1115,7 @@ function renderCheck(){
   if(!d)return;
   if(!d.rows.length){el.className='bad';el.innerHTML=head()+'<p style="margin:6px 0 0;color:#b42318">'+(SC.lines&&SC.lines.length?'No indoor unit tags could be read from this schedule. Open “Check what was read” and pick the indoor and outdoor columns.':'This schedule has no readable text — it looks like a scanned picture. Ask for the PDF exported from Excel/CAD (or print the Excel file to PDF).')+'</p>'+(SC.lines&&SC.lines.length?readInfo(d):'');return}
   const R=runCheck(),P=d.prefix,U=[...R.units.values()];
+  if(autoNameComps(R))return;   /* compressors renamed: the calculator recomputes and this check runs again */
   const cnt=k=>U.filter(u=>u.st===k).length;
   const nOk=cnt('ok'),nWrong=cnt('wrong'),nNo=cnt('nolink'),nMiss=cnt('missing'),nComp=cnt('compname');
   const totalQ=d.rows.reduce((s,r)=>s+r.qty,0);
@@ -1125,7 +1134,9 @@ function renderCheck(){
     (R.unnamed.length?`<span class="chip y">⚠ ${R.unnamed.length} aircon without tag</span>`:'')+
     (R.dupes.length?`<span class="chip y">⚠ ${R.dupes.length} found twice</span>`:'')+`</div>`;
   /* compressors that are not named with a schedule tag: one-click fix */
-  const fixes=R.comps.filter(c=>!c.tag&&c.guess);
+  const auto=Object.values(SC.autoNamed||{});
+  if(auto.length)h+=`<div class="fix" style="background:#f2f8f4;border-color:#cfe6d6"><b>Compressors named from the schedule's outdoor tag</b>`+auto.map(a=>`<div style="margin-top:3px">${esc(a.floor)}: ${esc(a.from)} → <b>${esc(shortT(a.to,P))}</b> <span class="muted">(${a.n} of its ${a.of} aircon are on it in the schedule)</span></div>`).join('')+`<div class="muted" style="margin-top:3px">To change one, rename it in the <b>Pipe ends</b> tab.</div></div>`;
+  const fixes=R.comps.filter(c=>!c.tag&&c.guess&&!(SC.autoNamed||{})[c.c.key]);
   if(fixes.length)h+=`<div class="fix"><b>Name the compressors</b> so they can be checked:`+fixes.map(c=>`<div style="margin-top:4px">${esc(c.c.page.floor)}: <b>${esc(c.c.name)}</b> → ${c.guessN} of its ${c.n} aircon are on <b>${esc(c.guess)}</b><button class="btn" data-fix="${esc(c.c.key)}" data-tag="${esc(c.guess)}">Name it ${esc(shortT(c.guess,P))}</button></div>`).join('')+`</div>`;
   const row=(cls,pg,cells)=>`<tr class="${cls}"${pg?` data-pg="${pg}"`:''}>${cells.map(c=>`<td>${c}</td>`).join('')}</tr>`;
   const loc=u=>u.row?esc(u.row.e.page.floor):'';
@@ -1176,7 +1187,7 @@ async function loadSchedule(){
 }
 setInterval(()=>{
   const sig=cur&&loadedId===cur.id&&scheds[cur.id]?cur.id+'|'+scheds[cur.id].name+'|'+scheds[cur.id].size:'';
-  if(sig!==SC.sig){SC.sig=sig;SC.data=null;SC.lines=null;SC.map=null;SC.pid=null;SC.err='';SC.loading=false;if(sig)loadSchedule();else renderCheck();return}
+  if(sig!==SC.sig){SC.sig=sig;SC.data=null;SC.lines=null;SC.map=null;SC.pid=null;SC.autoNamed={};SC.err='';SC.loading=false;if(sig)loadSchedule();else renderCheck();return}
   const m=window.__app&&window.__app.model;
   if(sig&&!SC.loading&&m!==SC.modelRef){SC.modelRef=m;renderCheck()}
 },600);
