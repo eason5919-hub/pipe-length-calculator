@@ -353,6 +353,36 @@ startxref
 #dash .schedrow .sn{font-size:13px;color:#2b323b;word-break:break-word}
 #dash .schedrow .sn.muted{color:#7a828d}
 #dash .kv a{color:#a65e27;font-weight:500;text-decoration:underline;cursor:pointer}
+
+/* ---- equipment schedule check (right panel) ---- */
+#schk{text-align:left;font:13px/1.45 Inter,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#161b22;background:#fff;border:1px solid #e4e0d9;border-left:4px solid #9aa3ae;border-radius:10px;padding:10px 12px;margin:0 0 12px}
+#schk[hidden]{display:none}
+#schk.ok{border-left-color:#16a34a}#schk.bad{border-left-color:#b42318}
+#schk .sh{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#schk .sh b{font-size:14px}
+#schk .sh .sp{flex:1}
+#schk .btn{padding:4px 10px;font-size:12px}
+#schk .sf{color:#7a828d;font-size:12px;word-break:break-word}
+#schk .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+#schk .chip{font-size:12px;padding:2px 9px;border-radius:999px;background:#f2f0ec;color:#2b323b;white-space:nowrap}
+#schk .chip.g{background:#e7f6ec;color:#166534}#schk .chip.r{background:#fdecea;color:#b42318}#schk .chip.y{background:#fff4e0;color:#92400e}
+#schk .big{font-size:15px;font-weight:600;margin-top:6px}
+#schk .big.g{color:#166534}#schk .big.r{color:#b42318}
+#schk details{margin-top:10px}
+#schk summary{cursor:pointer;font-weight:600;font-size:12px;color:#5a626d}
+#schk table{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}
+#schk th,#schk td{text-align:left;padding:3px 5px;border-bottom:1px solid #efebe5;vertical-align:top}
+#schk th{color:#7a828d;font-weight:500}
+#schk td.n,#schk th.n{text-align:right;font-variant-numeric:tabular-nums}
+#schk tr.x td{color:#b42318}#schk tr.w td{color:#92400e}
+#schk tr[data-pg]{cursor:pointer}#schk tr[data-pg]:hover td{background:#faf6f0}
+#schk .sec{margin-top:10px;font-weight:600;font-size:12px}
+#schk .sec.r{color:#b42318}#schk .sec.y{color:#92400e}
+#schk .fix{margin-top:8px;padding:8px 10px;background:#fff8ef;border:1px solid #f0d9bd;border-radius:8px;font-size:12px}
+#schk .fix .btn{margin-left:6px}
+#schk .maprow{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:flex-end;margin-top:8px}
+#schk .maprow label{font-size:12px;color:#5a626d;display:flex;flex-direction:column;gap:3px;max-width:100%}
+#schk .maprow select{font:inherit;font-size:12px;padding:4px 6px;border:1px solid #dcd6cc;border-radius:6px;max-width:260px;background:#fff}
 </style>
 
 <div id="dash" hidden>
@@ -549,7 +579,8 @@ function snapshot(){
   return JSON.parse(JSON.stringify({
     state:{pages:A.pages.map(p=>({n:p.n,floor:p.floor,level:p.level,include:p.include,mmPerPt:p.mmPerPt,scaleNote:p.scaleNote})),
       ut:{styleKey:ut.styleKey,links:ut.links,kinds:ut.kinds,names:ut.names,tab:ut.tab},
-      opts:Object.fromEntries(OPTS.map(k=>[k,$(k).value])),fade:$('fade').value,page:pg},
+      opts:Object.fromEntries(OPTS.map(k=>[k,$(k).value])),fade:$('fade').value,page:pg,
+      schedMap:SC.map&&cur&&SC.pid===cur.id?{...SC.map,file:SC.file}:null},
     summary:m?{total:m.totH+m.totV,h:m.totH,v:m.totV,units:m.rows.length,systems:m.comps.length,pages:A.pages.length,incl:A.pages.filter(p=>p.include).length,unknown:!!(m.unknownScale||m.unknownLevel)}:null}));
 }
 async function apply(st){
@@ -821,6 +852,334 @@ $('dmove').onclick=async()=>{
   catch(e){msg('Upload stopped: '+(e&&e.message||e)+(ok?` (${ok} uploaded)`:''),true)}
   finally{$('dmove').disabled=false;render()}
 };
+
+/* ==== equipment schedule: read the PDF and check it against the drawing ==== */
+const SC={sig:'',loading:false,data:null,err:'',modelRef:null,open:false,rdOpen:false,showAll:false,map:null,lines:null,pid:null,file:''};
+const schkEl=document.createElement('div');schkEl.id='schk';schkEl.hidden=true;
+$('right').insertBefore(schkEl,$('results'));
+const TAGRE=/^[A-Z0-9]+(?:[-_.][A-Z0-9]+)+$/;
+const normTag=t=>String(t||'').toUpperCase().replace(/[‐-―_.]/g,'-').replace(/\s+/g,'').replace(/[(),:;\[\]]/g,'').replace(/^-+|-+$/g,'');
+const isIU=t=>/(^|-)(IU|IDU|FCU|FC|AHU|CSU|ACSU|AC|PAU|FAHU|CASS|WM|DUCT)(?=-|\d|$)/.test(t);
+const isOU=t=>!isIU(t)&&/(^|-)(OU|ODU|CU|CDU|ACCU|HP|SYS|VRF|VRV|COND|CONDENSER|OD|MHP)(?=-|\d|$)/.test(t);
+/* is this word an equipment tag? (has letters and digits; not a level, refrigerant, size or number) */
+function looksTag(t){
+  if(t.length<2||t.length>40||!/\d/.test(t)||!/[A-Z]/.test(t))return false;
+  if(/^(L|LV|LVL|LEVEL|B|F|GF|LG|UG|RF|UR|R|NO|RM|ROOM|ZONE|Z|T|TYPE|SIZE|DN|PH|V|KW|HP|A|W|M|MM|M2|M3|CFM|LS|BTU|BTUH|DB|IP|NOS?|QTY|PCS?|SET|SETS|UNIT|UNITS)\d{1,4}[A-Z]?$/.test(t))return false;
+  if(/^\d+(-\d+)*[A-Z]{0,3}$/.test(t))return false;           /* 5-6, 230V, 2X, 50HZ */
+  if(TAGRE.test(t))return /[A-Z]{2}|[A-Z]-|-[A-Z]/.test(t);    /* FCU-1-01, KUL22-OU-VRF-01, L3-CU-1 */
+  return /^[A-Z]{2,6}\d{1,4}[A-Z]?$/.test(t);                  /* FCU01, AC12 */
+}
+/* every tag in a cell, with ranges expanded: "FCU-01 TO FCU-05", "FCU-01 ~ 05", "FCU-01/02/03", "FCU-01, 02" */
+function cellTags(text){
+  const T=String(text||'').toUpperCase().replace(/[‐-―]/g,'-').replace(/[–—]/g,'-');
+  const out=[];let last=null;
+  const parts=T.split(/\s*(?:,|;|&|\/|\+|\bAND\b)\s*/);
+  for(const part0 of parts){
+    const part=part0.trim();if(!part)continue;
+    const m=part.match(/^(\S+)\s*(?:\bTO\b|~|\s-\s)\s*(\S+)$/);
+    if(m){const a=normTag(m[1]);let b=normTag(m[2]);const ra=a.match(/^(.*?)(\d+)$/);
+      if(looksTag(a)&&ra){if(/^\d+$/.test(b))b=ra[1]+b.padStart(ra[2].length,'0');const rb=b.match(/^(.*?)(\d+)$/);
+        if(rb&&ra[1]===rb[1]){const s0=+ra[2],e0=+rb[2];if(e0>=s0&&e0-s0<300){for(let k=s0;k<=e0;k++)out.push(ra[1]+String(k).padStart(ra[2].length,'0'));last=a;continue}}}}
+    const ws=part.split(/\s+/);
+    for(const w0 of ws){const w=normTag(w0);
+      if(looksTag(w)){out.push(w);last=w}
+      else if(/^\d{1,4}$/.test(w)&&last&&parts.length>1&&ws.length===1){const r=last.match(/^(.*?)(\d+)$/);if(r)out.push(r[1]+w.padStart(r[2].length,'0'))}}
+  }
+  return [...new Set(out)];
+}
+
+/* text lines of the PDF, in reading order, split into cells (works on rotated pages too) */
+async function readPdfLines(blob){
+  const lib=globalThis.pdfjsLib;if(!lib||!lib.getDocument)throw new Error('the PDF reader is not ready yet');
+  const doc=await lib.getDocument({data:new Uint8Array(await blob.arrayBuffer()),isEvalSupported:false}).promise;
+  const lines=[];const ap=(p,m)=>[m[0]*p[0]+m[2]*p[1]+m[4],m[1]*p[0]+m[3]*p[1]+m[5]];
+  try{
+    for(let n=1;n<=doc.numPages;n++){
+      const pg=await doc.getPage(n),vp=pg.getViewport({scale:1}),tc=await pg.getTextContent();
+      const its=[];
+      for(const it of tc.items){
+        if(!it.str||!it.str.trim())continue;
+        const t=it.transform,fs=Math.hypot(t[2],t[3])||Math.hypot(t[0],t[1])||8,dl=Math.hypot(t[0],t[1])||1;
+        const w=it.width||fs*0.5*it.str.length;
+        const p0=ap([t[4],t[5]],vp.transform),p1=ap([t[4]+t[0]/dl*w,t[5]+t[1]/dl*w],vp.transform);
+        if(Math.abs(p1[1]-p0[1])>Math.abs(p1[0]-p0[0]))continue;           /* vertical text */
+        const x0=Math.min(p0[0],p1[0]),x1=Math.max(p0[0],p1[0]),y=(p0[1]+p1[1])/2,s=it.str;
+        if(/\S\s{3,}\S/.test(s)){for(const m of s.matchAll(/\S+(?:\s{1,2}\S+)*/g))its.push({t:m[0],x0:x0+(x1-x0)*m.index/s.length,x1:x0+(x1-x0)*(m.index+m[0].length)/s.length,y,h:fs})}
+        else its.push({t:s.trim(),x0,x1,y,h:fs});
+      }
+      its.sort((a,b)=>a.y-b.y||a.x0-b.x0);
+      const L=[];for(const it of its){const l=L.find(l=>Math.abs(l.y-it.y)<=Math.min(l.h,it.h)*0.5);if(l){l.it.push(it);l.h=Math.max(l.h,it.h)}else L.push({y:it.y,h:it.h,it:[it]})}
+      L.sort((a,b)=>a.y-b.y);
+      for(const l of L){
+        l.it.sort((a,b)=>a.x0-b.x0);const cells=[];
+        for(const it of l.it){const c=cells[cells.length-1];if(c&&it.x0-c.x1<Math.max(c.h,it.h)*0.6){c.t+=(it.x0-c.x1>c.h*0.12?' ':'')+it.t;c.x1=Math.max(c.x1,it.x1)}else cells.push({...it})}
+        lines.push({page:n,y:l.y,h:l.h,cells});
+      }
+    }
+  }finally{try{doc.destroy()}catch(e){}}
+  return lines;
+}
+
+const HDRW=/INDOOR|OUTDOOR|\bIDU\b|\bODU\b|\bI\/U\b|\bO\/U\b|\bFCU\b|FAN ?COIL|\bAHU\b|CONDENS|\bC\/U\b|\bCU\b|\bACCU\b|\bCDU\b|\bOU\b|CONNECTED|SERVED BY|\bSYSTEM\b|\bVRF\b|\bVRV\b|\bTAG\b|\bMARK\b|\bREF|UNIT|EQUIPMENT|QTY|QUANTITY|TYPE|MODEL|AREA|LOCATION|ROOM|ZONE|LEVEL|FLOOR|CAPACITY|\bKW\b|\bHP\b|BTU|REMARK|DESCRIPTION|^NO\.?$|^S\/?NO|SERVE|POWER|AIRFLOW|CFM|BRAND|WEIGHT|PIPE|LIQUID|GAS|SIZE/;
+function hdrRole(t){const u=t.toUpperCase();
+  if(/INDOOR|\bIDU\b|\bI\/U\b|\bFCU\b|FAN ?COIL/.test(u))return 'iu';
+  if(/OUTDOOR|\bODU\b|\bO\/U\b|CONDENS|\bC\/U\b|\bCU\b|\bACCU\b|\bCDU\b|\bOU\b|CONNECTED|SERVED BY|\bSYSTEM\b|\bVRF\b|\bVRV\b|HEAT ?PUMP/.test(u))return 'ou';
+  if(/\bAHU\b|UNIT (TAG|REF|NO|MARK|ID)|EQUIPMENT (TAG|REF|NO|ID)|^TAG|\bTAG\b|\bMARK\b|^REF|UNIT REF/.test(u))return 'iu';
+  if(/QTY|QUANTITY|\bNOS\b/.test(u))return 'qty';
+  if(/AREA|LOCATION|ROOM|ZONE|SERVE/.test(u))return 'area';
+  if(/TYPE|DESCRIPTION/.test(u))return 'type';
+  return ''}
+const lineTags=l=>l.cells.flatMap(c=>cellTags(c.t));
+const isHdrLine=l=>{const k=l.cells.filter(c=>HDRW.test(c.t.toUpperCase())).length;return k>=2&&k*2>=l.cells.length&&!lineTags(l).length};
+
+/* turn the PDF lines into indoor → outdoor rows. map = {iu:column name, ou:column name or '-'} to override the guess */
+function interpretSchedule(lines,map){
+  /* 1. split into tables at each heading row (2-line headings are joined) */
+  const tables=[];let t={hdr:null,lines:[]};tables.push(t);
+  for(let i=0;i<lines.length;i++){
+    const l=lines[i];
+    if(isHdrLine(l)){
+      const cols=l.cells.map(c=>({name:c.t,x0:c.x0,x1:c.x1}));
+      const join=o=>{if(!o||o.page!==l.page||lineTags(o).length||!o.cells.some(c=>HDRW.test(c.t.toUpperCase())||c.t.length<=14))return false;
+        for(const c of o.cells){const cx=(c.x0+c.x1)/2;let best=null,bd=1e9;for(const k of cols){const d=cx<k.x0?k.x0-cx:cx>k.x1?cx-k.x1:0;if(d<bd){bd=d;best=k}}
+          if(best&&bd<=l.h*3){if(o.y<l.y)best.name=c.t+' '+best.name;else best.name+=' '+c.t;best.x0=Math.min(best.x0,c.x0);best.x1=Math.max(best.x1,c.x1)}
+          else cols.push({name:c.t,x0:c.x0,x1:c.x1})}return true};
+      const prev=t.lines[t.lines.length-1];
+      if(prev&&l.y-prev.y<l.h*2.2&&!t.hdr&&join(prev))t.lines.pop();
+      if(lines[i+1]&&lines[i+1].y-l.y<l.h*2.2&&lines[i+1].cells.length<=cols.length&&join(lines[i+1]))i++;
+      cols.sort((a,b)=>a.x0-b.x0);
+      for(const c of cols){c.name=c.name.replace(/\s+/g,' ').trim().toUpperCase();c.role=hdrRole(c.name)}
+      /* the same headings repeated across the sheet = tables side by side */
+      const starts=cols.map((c,j)=>j).filter(j=>j===0||cols[j].name===cols[0].name);
+      const blocks=starts.map((st,k)=>{const cs=cols.slice(st,starts[k+1]??cols.length);const seen={};
+        for(const c of cs){if(seen[c.name])c.name+=' ('+(++seen[c.name])+')';else seen[c.name]=1}return {cols:cs}});
+      blocks.forEach((b,k)=>{const nx=blocks[k+1];b.lo=k?b.lo:-1e9;
+        if(nx){const a=b.cols[b.cols.length-1].x1,z=nx.cols[0].x0;nx.lo=z-Math.max(0,z-a)*0.3;b.hi=nx.lo}else b.hi=1e9});
+      t={hdr:blocks.flatMap(b=>b.cols),blocks,lines:[]};tables.push(t);continue}
+    t.lines.push(l);
+  }
+  /* 2. put each cell in a column: heading columns, or "tag 1, tag 2…" when there is no heading */
+  const colStats=new Map();
+  const stat=(name,role)=>{if(!colStats.has(name))colStats.set(name,{name,role,cells:0,tags:[],ious:0,ouus:0,lines:0,sample:''});return colStats.get(name)};
+  for(const tb of tables){
+    tb.rows=[];
+    if(tb.blocks)tb.blocks.forEach((B,bi)=>{const H=B.cols;
+      for(const l of tb.lines){const r={};let any=false;
+        for(const c of l.cells){const cx=(c.x0+c.x1)/2;if(cx<B.lo||cx>=B.hi)continue;any=true;let k=H.length-1;
+          for(let j=0;j<H.length-1;j++){const b=(H[j].x1<H[j+1].x0)?(H[j].x1+H[j+1].x0)/2:((H[j].x0+H[j].x1)/2+(H[j+1].x0+H[j+1].x1)/2)/2;if(cx<b){k=j;break}}
+          const nm=H[k].name;r[nm]=r[nm]?r[nm]+' '+c.t:c.t}
+        if(any||bi===0)tb.rows.push({l,r,bi})}});
+    else tb.rows=tb.lines.map(l=>{const r={};let j=0;for(const c of l.cells){const tg=cellTags(c.t);if(tg.length){const nm='TAG COLUMN '+(++j);r[nm]=c.t}}return {l,r,bi:0}});
+    for(const row of tb.rows){const any=Object.values(row.r).some(v=>cellTags(v).length);
+      for(const [nm,v] of Object.entries(row.r)){const s=stat(nm,tb.hdr?(tb.hdr.find(h=>h.name===nm)||{}).role:'');const tg=cellTags(v);
+        if(any)s.lines++;if(tg.length){s.cells++;s.tags.push(...tg);tg.forEach(x=>{if(isIU(x))s.ious++;else if(isOU(x))s.ouus++});if(!s.sample)s.sample=v}}}
+    if(tb.hdr)for(const h of tb.hdr)stat(h.name,h.role);
+  }
+  const cols=[...colStats.values()].map(s=>({...s,distinct:new Set(s.tags).size,uniq:s.tags.length?new Set(s.tags).size/s.tags.length:0}));
+  const tagLines=Math.max(1,...cols.map(c=>c.lines));
+  /* 3. which column is the indoor tag and which is the outdoor tag */
+  const byName=n=>cols.find(c=>c.name===n);
+  let iuC=map&&map.iu&&byName(map.iu)||null;
+  if(!iuC){const cand=cols.filter(c=>c.distinct&&c.role==='iu').sort((a,b)=>b.distinct-a.distinct);
+    iuC=cand[0]||cols.filter(c=>c.distinct&&c.uniq>=0.8&&c.cells>=tagLines*0.3&&c.role!=='ou').sort((a,b)=>(b.ious-a.ious)||(b.distinct-a.distinct))[0]||null}
+  let ouC=null;
+  if(map&&map.ou)ouC=map.ou==='-'?null:byName(map.ou)||null;
+  else{const cand=cols.filter(c=>c!==iuC&&c.distinct&&c.role==='ou').sort((a,b)=>b.cells-a.cells);
+    ouC=cand[0]||cols.filter(c=>c!==iuC&&c.distinct&&c.role!=='iu'&&c.cells>=2&&(c.ouus*2>c.tags.length||(c.uniq<0.6&&c.cells>=tagLines*0.5&&!c.role))).sort((a,b)=>(b.ouus-a.ouus)||(b.cells-a.cells))[0]||null}
+  /* 4. build the rows */
+  const rows=[],warn=[];let group=null,groups=0;const qtyName=c=>c&&c.role==='qty';
+  for(const tb of tables){let carry=null,lastB=0;
+    for(const {l,r,bi} of tb.rows){if(bi!==lastB){carry=null;lastB=bi}
+      const iuT=iuC&&r[iuC.name]?cellTags(r[iuC.name]):[];
+      const ouT=ouC&&r[ouC.name]?cellTags(r[ouC.name]).filter(x=>!iuT.includes(x)):[];
+      if(!iuT.length){
+        /* a heading line for a group of units, e.g. "SYSTEM: ACCU-01" or "CONDENSING UNIT CU-2" */
+        const all=lineTags(l),txt=l.cells.map(c=>c.t).join(' ').toUpperCase();
+        const o=all.filter(x=>isOU(x)||(txt.split(/\s+/).length<=8&&/SYSTEM|CONDENS|OUTDOOR|\bODU\b|\bACCU\b|\bCU\b|\bVRF\b|\bVRV\b/.test(txt)));
+        if(o.length===1&&all.length<=2){group=o[0];groups++;carry=null}
+        else if(ouT.length)carry=ouT[0];
+        continue}
+      if(ouT.length)carry=ouT[0];
+      const ou=ouT[0]||(ouC?carry:null)||group||'';
+      let type='',area='',qty=1;
+      for(const [nm,v] of Object.entries(r)){const c=byName(nm);if(!c||c===iuC||c===ouC)continue;
+        if(c.role==='type'&&!type)type=v;else if(c.role==='area'&&!area)area=v;else if(qtyName(c)){const q=parseInt(v,10);if(q>0)qty=q}}
+      for(const iu of iuT)rows.push({iu,ou,type,area,qty:iuT.length>1?1:qty,page:l.page});
+    }
+  }
+  /* repeated tags in the schedule */
+  const cnt={};for(const r of rows)cnt[r.iu]=(cnt[r.iu]||0)+1;
+  const dup=Object.keys(cnt).filter(k=>cnt[k]>1);
+  const seen=new Set(),out=[];for(const r of rows){if(seen.has(r.iu))continue;seen.add(r.iu);out.push(r)}
+  if(dup.length)warn.push(dup.length+' tag'+(dup.length>1?'s are':' is')+' listed more than once ('+dup.slice(0,5).join(', ')+(dup.length>5?'…':'')+')');
+  const noOu=out.filter(r=>!r.ou).length;if(noOu)warn.push(noOu+' unit'+(noOu>1?'s have':' has')+' no outdoor unit');
+  const qtyRows=out.filter(r=>r.qty>1);if(qtyRows.length)warn.push(qtyRows.length+' row'+(qtyRows.length>1?'s have':' has')+' QTY more than 1 for a single tag ('+qtyRows.slice(0,3).map(r=>r.iu).join(', ')+')');
+  /* project prefix shared by every tag (e.g. "KUL22-"), so short tags on the drawing still match */
+  const all=out.flatMap(r=>[r.iu,r.ou]).filter(Boolean);
+  const first=all.length&&all[0].split('-')[0];
+  const prefix=first&&all.length>1&&all.every(t=>t.split('-')[0]===first&&t.includes('-'))?first+'-':'';
+  return {rows:out,prefix,warn,cols:cols.filter(c=>c.distinct).map(c=>({name:c.name,sample:c.sample,distinct:c.distinct})),iuName:iuC&&iuC.name,ouName:ouC&&ouC.name,groups,map:map||null};
+}
+window.__schedRead=async(blob,map)=>interpretSchedule(await readPdfLines(blob),map);
+
+function tagKeys(t,prefix){t=normTag(t);const k=[t];if(prefix&&t.startsWith(prefix))k.push(t.slice(prefix.length));return k}
+function buildIndex(list,prefix){const m=new Map();for(const t of list)for(const k of tagKeys(t,prefix))if(!m.has(k))m.set(k,t);return m}
+function lookup(idx,name,prefix){const n=normTag(name);if(idx.has(n))return idx.get(n);if(prefix&&idx.has(prefix+n))return idx.get(prefix+n);
+  /* drawing tag with a different leading block, e.g. "L0-BRK0001-IU-VRF-01" */
+  for(const [k,v] of idx)if(k.length>=8&&(n.endsWith('-'+k)))return v;
+  /* shorter tag on the drawing, e.g. "VRF-01" for "KUL22-OU-VRF-01": only when it fits exactly one */
+  if(n.includes('-')&&/\d/.test(n)&&n.length>=5){const c=new Set();for(const [k,v] of idx)if(k.endsWith('-'+n))c.add(v);if(c.size===1)return [...c][0]}
+  return null}
+
+/* compare the schedule with what the calculator found */
+function runCheck(){
+  const d=SC.data,A=window.__app,m=A&&A.model;if(!d)return null;
+  const P=d.prefix,sched=d.rows;
+  const iuIdx=buildIndex(sched.map(r=>r.iu),P),ouList=[...new Set(sched.map(r=>r.ou).filter(Boolean))],ouIdx=buildIndex(ouList,P);
+  const res={sched,ouList,units:new Map(),extra:[],unnamed:[],dupes:[],comps:[],noModel:!m};
+  for(const r of sched)res.units.set(r.iu,{r,hits:[],st:'missing'});
+  if(!m)return res;
+  /* compressors: their tag, or a guess from the aircons piped to them */
+  const compTag=new Map();
+  for(const c of m.comps){const t=lookup(ouIdx,c.name,P);compTag.set(c.key,t);res.comps.push({c,tag:t,votes:{}})}
+  for(const row of m.rows){
+    const nm=row.e.name;
+    if(/^End \d+$/.test(nm)){res.unnamed.push(row);continue}
+    const t=lookup(iuIdx,nm,P);
+    if(!t){res.extra.push(row);continue}
+    const u=res.units.get(t);u.hits.push(row);
+    if(row.I){const cc=res.comps.find(x=>x.c.key===row.I.src.key);if(cc&&u.r.ou)cc.votes[u.r.ou]=(cc.votes[u.r.ou]||0)+1}
+  }
+  for(const cc of res.comps){const v=Object.entries(cc.votes).sort((a,b)=>b[1]-a[1]);cc.guess=v.length?v[0][0]:null;cc.guessN=v.length?v[0][1]:0;cc.n=v.reduce((s,x)=>s+x[1],0)}
+  for(const [t,u] of res.units){
+    if(!u.hits.length){u.st='missing';continue}
+    if(u.hits.length>1)res.dupes.push(u);
+    const h=u.hits.find(x=>x.I)||u.hits[0];u.row=h;
+    if(!h.I){u.st='nolink';continue}
+    const ct=compTag.get(h.I.src.key);u.drawOu=ct||h.I.src.name;
+    if(!ct)u.st='compname';else if(!u.r.ou||ct===u.r.ou)u.st='ok';else u.st='wrong';
+  }
+  /* where a missing tag still appears as text on the drawing */
+  const pages=(A.pages||[]),tkey=pages.map(p=>p.n+':'+(p.data&&p.data.texts?p.data.texts.length:0)).join(',');
+  if(!SC.textHit||SC.textKey!==tkey||SC.textData!==d){
+    const th=new Map();
+    for(const p of pages){const tx=p.data&&p.data.texts;if(!tx)continue;
+      for(const t of tx)for(const w0 of String(t.text||'').toUpperCase().split(/\s+/)){const w=normTag(w0);if(w.length<5||!TAGRE.test(w)||!/\d/.test(w))continue;
+        const k=lookup(iuIdx,w,P);if(k){const a=th.get(k)||[];if(!a.includes(p))a.push(p);th.set(k,a)}}}
+    SC.textHit=th;SC.textKey=tkey;SC.textData=d}
+  for(const [k,a] of SC.textHit){const u=res.units.get(k);if(u&&u.st==='missing')u.textPages=a}
+  /* per outdoor unit counts */
+  res.ou=ouList.map(o=>{const us=[...res.units.values()].filter(u=>u.r.ou===o);
+    const drawn=[...res.units.values()].filter(u=>u.drawOu===o).length;
+    return {o,sched:us.reduce((s,u)=>s+u.r.qty,0),ok:us.filter(u=>u.st==='ok').length,drawn,found:res.comps.some(c=>c.tag===o)}});
+  return res;
+}
+
+function readInfo(d){
+  const ous=new Set(d.rows.map(r=>r.ou).filter(Boolean)).size;
+  const how=d.iuName?` · indoor tags from <b>${esc(d.iuName)}</b>, outdoor from ${d.ouName?'<b>'+esc(d.ouName)+'</b>':d.groups?'the group headings':'<b style="color:#b42318">nowhere</b>'}`:'';
+  let h=`<div class="sf" style="margin-top:2px">Read <b>${d.rows.length}</b> indoor units → <b>${ous}</b> outdoor units${how}${d.map?' (columns chosen by you)':''}</div>`;
+  if(d.warn.length)h+=`<div class="sf" style="color:#92400e">⚠ ${d.warn.map(esc).join(' · ')}</div>`;
+  const opt=(sel,none)=>(none?`<option value="-" ${sel==='-'?'selected':''}>${none}</option>`:'')+d.cols.map(c=>`<option value="${esc(c.name)}" ${c.name===sel?'selected':''}>${esc(c.name)} — e.g. ${esc(String(c.sample).slice(0,28))}</option>`).join('');
+  h+=`<details class="rd" ${SC.rdOpen?'open':''}><summary>Check what was read from the schedule</summary>
+    <div class="maprow"><label>Indoor tag column <select data-map="iu">${d.iuName?'':'<option value="" selected>— choose —</option>'}${opt(d.iuName||'')}</select></label>
+    <label>Outdoor unit column <select data-map="ou">${opt(d.ouName||'-','— none (use group headings)')}</select></label>
+    ${d.map?'<button class="btn" data-map="auto">Detect columns again</button>':''}</div>
+    <table><thead><tr><th>#</th><th>Indoor tag</th><th>Outdoor unit</th><th>Area</th><th class="n">Page</th></tr></thead><tbody>
+    ${d.rows.slice(0,SC.showAll?1e9:15).map((r,i)=>`<tr class="${r.ou?'':'w'}"><td>${i+1}</td><td>${esc(r.iu)}</td><td>${esc(r.ou)||'—'}</td><td>${esc(r.area)}</td><td class="n">${r.page}</td></tr>`).join('')}</tbody></table>
+    ${d.rows.length>15&&!SC.showAll?`<button class="btn" data-map="all" style="margin-top:6px">Show all ${d.rows.length} rows</button>`:''}
+    <p class="small muted" style="margin:6px 0 0">Compare a few rows with the PDF. If a column is wrong, choose the right one above — your choice is saved with the project.</p></details>`;
+  return h;
+}
+function remap(m){SC.map=m;SC.data=interpretSchedule(SC.lines,m);SC.textHit=null;SC.modelRef=null;renderCheck();queueSave()}
+schkEl.addEventListener('change',e=>{const sel=e.target.closest('select[data-map]');if(!sel||!SC.lines)return;
+  const q=k=>schkEl.querySelector(`select[data-map="${k}"]`).value;remap({iu:q('iu'),ou:q('ou')})});
+const shortT=(t,P)=>P&&t&&t.startsWith(P)?t.slice(P.length):t||'';
+function renderCheck(){
+  const el=schkEl,d=SC.data;
+  const has=cur&&loadedId===cur.id&&scheds[cur.id];
+  if(!has&&!SC.loading){el.hidden=true;return}
+  el.hidden=false;el.className='';
+  const name=has?esc(scheds[cur.id].name):'';
+  const head=(extra)=>`<div class="sh"><b>Equipment schedule check</b><span class="sp"></span>${extra||''}<button class="btn" data-sc="view">Open schedule</button></div><div class="sf">${name}</div>`;
+  if(SC.loading){el.innerHTML=head()+'<p class="small muted" style="margin:6px 0 0">Reading the equipment schedule…</p>';return}
+  if(SC.err){el.className='bad';el.innerHTML=head()+`<p style="margin:6px 0 0;color:#b42318">${esc(SC.err)}</p>`;return}
+  if(!d)return;
+  if(!d.rows.length){el.className='bad';el.innerHTML=head()+'<p style="margin:6px 0 0;color:#b42318">'+(SC.lines&&SC.lines.length?'No indoor unit tags could be read from this schedule. Open “Check what was read” and pick the indoor and outdoor columns.':'This schedule has no readable text — it looks like a scanned picture. Ask for the PDF exported from Excel/CAD (or print the Excel file to PDF).')+'</p>'+(SC.lines&&SC.lines.length?readInfo(d):'');return}
+  const R=runCheck(),P=d.prefix,U=[...R.units.values()];
+  const cnt=k=>U.filter(u=>u.st===k).length;
+  const nOk=cnt('ok'),nWrong=cnt('wrong'),nNo=cnt('nolink'),nMiss=cnt('missing'),nComp=cnt('compname');
+  const totalQ=d.rows.reduce((s,r)=>s+r.qty,0);
+  const lead=readInfo(d);
+  if(R.noModel||!window.__app.model){el.innerHTML=head()+lead+'<p class="small muted" style="margin:6px 0 0">Pick the aircon pipe line and tick the pages — the check runs on the results.</p>';return}
+  const problems=nWrong+nNo+nMiss+nComp+R.extra.length+R.unnamed.length+R.dupes.length;
+  el.className=problems?'bad':'ok';
+  let h=head(`<button class="btn" data-sc="csv">Download check (CSV)</button>`)+lead;
+  h+=problems?`<div class="big r">✗ ${problems} thing${problems>1?'s':''} to check</div>`:`<div class="big g">✓ All ${d.rows.length} units match the schedule</div>`;
+  h+=`<div class="chips"><span class="chip g">✓ ${nOk} match</span>`+
+    (nWrong?`<span class="chip r">✗ ${nWrong} wrong compressor</span>`:'')+
+    (nNo?`<span class="chip r">✗ ${nNo} not connected</span>`:'')+
+    (nMiss?`<span class="chip r">✗ ${nMiss} not found on drawing</span>`:'')+
+    (nComp?`<span class="chip y">⚠ ${nComp} compressor not named</span>`:'')+
+    (R.extra.length?`<span class="chip y">⚠ ${R.extra.length} not in schedule</span>`:'')+
+    (R.unnamed.length?`<span class="chip y">⚠ ${R.unnamed.length} aircon without tag</span>`:'')+
+    (R.dupes.length?`<span class="chip y">⚠ ${R.dupes.length} found twice</span>`:'')+`</div>`;
+  /* compressors that are not named with a schedule tag: one-click fix */
+  const fixes=R.comps.filter(c=>!c.tag&&c.guess);
+  if(fixes.length)h+=`<div class="fix"><b>Name the compressors</b> so they can be checked:`+fixes.map(c=>`<div style="margin-top:4px">${esc(c.c.page.floor)}: <b>${esc(c.c.name)}</b> → ${c.guessN} of its ${c.n} aircon are on <b>${esc(c.guess)}</b><button class="btn" data-fix="${esc(c.c.key)}" data-tag="${esc(c.guess)}">Name it ${esc(shortT(c.guess,P))}</button></div>`).join('')+`</div>`;
+  const row=(cls,pg,cells)=>`<tr class="${cls}"${pg?` data-pg="${pg}"`:''}>${cells.map(c=>`<td>${c}</td>`).join('')}</tr>`;
+  const loc=u=>u.row?esc(u.row.e.page.floor):'';
+  let det='';
+  const sec=(title,cls,head,rows)=>rows.length?`<div class="sec ${cls}">${title} (${rows.length})</div><table><thead><tr>${head.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`:'';
+  det+=sec('Wrong compressor','r',['Aircon','Drawing','Piped to','Schedule says'],U.filter(u=>u.st==='wrong').map(u=>row('x',u.row.e.page.n,[esc(shortT(u.r.iu,P)),loc(u),esc(shortT(u.drawOu,P)),'<b>'+esc(shortT(u.r.ou,P))+'</b>'])));
+  det+=sec('Not connected to any compressor','r',['Aircon','Drawing','Schedule says'],U.filter(u=>u.st==='nolink').map(u=>row('x',u.row.e.page.n,[esc(shortT(u.r.iu,P)),loc(u),esc(shortT(u.r.ou,P))])));
+  det+=sec('In the schedule but not found on the drawing','r',['Aircon','Area (schedule)','Note'],U.filter(u=>u.st==='missing').map(u=>row('x',u.textPages&&u.textPages[0].n,[esc(shortT(u.r.iu,P)),esc(u.r.area),u.textPages?'Tag text is on '+u.textPages.map(p=>esc(p.floor)+(p.include?'':' (page not ticked)')).join(', ')+' but no pipe end next to it':'Tag not on any page'])));
+  det+=sec('Piped to a compressor that is not named','y',['Aircon','Drawing','Compressor','Schedule says'],U.filter(u=>u.st==='compname').map(u=>row('w',u.row.e.page.n,[esc(shortT(u.r.iu,P)),loc(u),esc(u.drawOu),esc(shortT(u.r.ou,P))])));
+  det+=sec('On the drawing but not in the schedule','y',['Tag on drawing','Drawing','Piped to'],R.extra.map(r=>row('w',r.e.page.n,[esc(r.e.name),esc(r.e.page.floor),r.I?esc(r.I.src.name):'—'])));
+  det+=sec('Aircon pipe ends with no tag found','y',['End','Drawing','Piped to'],R.unnamed.map(r=>row('w',r.e.page.n,[esc(r.e.name),esc(r.e.page.floor),r.I?esc(r.I.src.name):'—'])));
+  det+=sec('Same tag found more than once','y',['Aircon','Found on'],R.dupes.map(u=>row('w',u.hits[0].e.page.n,[esc(shortT(u.r.iu,P)),u.hits.map(x=>esc(x.e.page.floor)).join(', ')])));
+  det+=`<div class="sec">Per outdoor unit</div><table><thead><tr><th>Outdoor unit</th><th class="n">Schedule</th><th class="n">On drawing</th><th class="n">Match</th><th></th></tr></thead><tbody>`+
+    R.ou.map(o=>`<tr class="${o.ok===o.sched&&o.found?'':'x'}"><td>${esc(shortT(o.o,P))}</td><td class="n">${o.sched}</td><td class="n">${o.drawn}</td><td class="n">${o.ok}</td><td>${o.found?(o.ok===o.sched?'✓':'✗'):'compressor not found'}</td></tr>`).join('')+`</tbody></table>`;
+  h+=`<details class="pr" ${SC.open?'open':''}><summary>${problems?'Show what to check':'Show details'}</summary>${det}<p class="small muted" style="margin-top:6px">Click a row to go to that page. Rename a pipe end or set its type in the <b>Pipe ends</b> tab below; this check updates by itself.</p></details>`;
+  if(totalQ!==d.rows.length)h+=`<p class="small muted">Some schedule rows have QTY more than 1 (${totalQ} units on ${d.rows.length} rows).</p>`;
+  el.innerHTML=h;SC.last=R;
+}
+schkEl.addEventListener('toggle',e=>{if(e.target.tagName==='DETAILS'){if(e.target.classList.contains('rd'))SC.rdOpen=e.target.open;else SC.open=e.target.open}},true);
+schkEl.addEventListener('click',async e=>{
+  const mb2=e.target.closest('button[data-map]');if(mb2){if(mb2.dataset.map==='all'){SC.showAll=true;renderCheck()}else if(mb2.dataset.map==='auto')remap(null);return}
+  const b=e.target.closest('[data-sc],[data-fix],tr[data-pg]');if(!b)return;
+  if(b.dataset.sc==='view'){if(cur)openSched(cur.id);return}
+  if(b.dataset.sc==='csv'){checkCsv();return}
+  if(b.dataset.fix){const A=window.__app;A.G().names[b.dataset.fix]=b.dataset.tag;A.recompute();queueSave();return}
+  if(b.dataset.pg){const A=window.__app,n=Number(b.dataset.pg);if(A&&n)A.showPage(n)}
+});
+function checkCsv(){
+  const R=SC.last,d=SC.data;if(!R||!d)return;const P=d.prefix;
+  const label={ok:'OK',wrong:'WRONG COMPRESSOR',nolink:'NOT CONNECTED',missing:'NOT FOUND ON DRAWING',compname:'COMPRESSOR NOT NAMED'};
+  const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+  const lines=[['Indoor tag','Type','Area','Qty','Outdoor (schedule)','Status','Drawing page','Piped to (drawing)','Horizontal (m)','Vertical (m)','Total (m)']];
+  for(const u of R.units.values()){const r=u.row,I=r&&r.I;
+    lines.push([u.r.iu,u.r.type,u.r.area,u.r.qty,u.r.ou,label[u.st],r?r.e.page.floor:'',u.drawOu||'',I?I.h.toFixed(2):'',I&&!I.vUnknown?I.v.toFixed(2):'',I&&!I.vUnknown?(I.h+I.v).toFixed(2):''])}
+  for(const r of R.extra)lines.push([r.e.name,'','','','','ON DRAWING, NOT IN SCHEDULE',r.e.page.floor,r.I?r.I.src.name:'','','',''])
+  for(const r of R.unnamed)lines.push([r.e.name,'','','','','AIRCON END WITH NO TAG',r.e.page.floor,r.I?r.I.src.name:'','','',''])
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF'+lines.map(l=>l.map(q).join(',')).join('\r\n')],{type:'text/csv'}));
+  a.download=((cur&&cur.name)||'project').replace(/[^\w\- ]+/g,'').trim()+' - schedule check.csv';document.body.appendChild(a);a.click();a.remove();
+}
+async function loadSchedule(){
+  const id=cur.id,sig=SC.sig;SC.loading=true;SC.err='';SC.data=null;renderCheck();
+  try{const b=await S.getSched(id);const lines=await readPdfLines(b);if(SC.sig!==sig)return;
+    const p=await S.get(id).catch(()=>null),sm=p&&p.state&&p.state.schedMap,file=scheds[id]&&scheds[id].name;
+    SC.lines=lines;SC.pid=id;SC.file=file;SC.showAll=false;SC.map=sm&&sm.file===file?{iu:sm.iu,ou:sm.ou}:null;
+    SC.data=interpretSchedule(lines,SC.map)}
+  catch(e){if(SC.sig!==sig)return;SC.err='Could not read the equipment schedule: '+(e&&e.message||e)}
+  finally{if(SC.sig===sig){SC.loading=false;SC.modelRef=null;renderCheck()}}
+}
+setInterval(()=>{
+  const sig=cur&&loadedId===cur.id&&scheds[cur.id]?cur.id+'|'+scheds[cur.id].name+'|'+scheds[cur.id].size:'';
+  if(sig!==SC.sig){SC.sig=sig;SC.data=null;SC.lines=null;SC.map=null;SC.pid=null;SC.err='';SC.loading=false;if(sig)loadSchedule();else renderCheck();return}
+  const m=window.__app&&window.__app.model;
+  if(sig&&!SC.loading&&m!==SC.modelRef){SC.modelRef=m;renderCheck()}
+},600);
 
 showDash();
 }
