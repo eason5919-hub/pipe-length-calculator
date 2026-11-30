@@ -983,7 +983,7 @@ function interpretSchedule(lines,map){
   if(!iuC){const cand=cols.filter(c=>c.distinct&&c.role==='iu').sort((a,b)=>b.distinct-a.distinct);
     iuC=cand[0]||cols.filter(c=>c.distinct&&c.uniq>=0.8&&c.cells>=tagLines*0.3&&c.role!=='ou').sort((a,b)=>(b.ious-a.ious)||(b.distinct-a.distinct))[0]||null}
   let ouC=null;
-  if(map&&map.ou)ouC=map.ou==='-'?null:byName(map.ou)||null;
+  if(map&&map.ou&&!(iuC&&map.ou===iuC.name))ouC=map.ou==='-'?null:byName(map.ou)||null;
   else{const cand=cols.filter(c=>c!==iuC&&c.distinct&&c.role==='ou').sort((a,b)=>b.cells-a.cells);
     ouC=cand[0]||cols.filter(c=>c!==iuC&&c.distinct&&c.role!=='iu'&&c.cells>=2&&(c.ouus*2>c.tags.length||(c.uniq<0.6&&c.cells>=tagLines*0.5&&!c.role))).sort((a,b)=>(b.ouus-a.ouus)||(b.cells-a.cells))[0]||null}
   /* 4. build the rows */
@@ -1088,10 +1088,10 @@ function readInfo(d){
   const how=d.iuName?` · indoor tags from <b>${esc(d.iuName)}</b>, outdoor from ${d.ouName?'<b>'+esc(d.ouName)+'</b>':d.groups?'the group headings':'<b style="color:#b42318">nowhere</b>'}`:'';
   let h=`<div class="sf" style="margin-top:2px">Read <b>${d.rows.length}</b> indoor units → <b>${ous}</b> outdoor units${how}${d.map?' (columns chosen by you)':''}</div>`;
   if(d.warn.length)h+=`<div class="sf" style="color:#92400e">⚠ ${d.warn.map(esc).join(' · ')}</div>`;
-  const opt=(sel,none)=>(none?`<option value="-" ${sel==='-'?'selected':''}>${none}</option>`:'')+d.cols.map(c=>`<option value="${esc(c.name)}" ${c.name===sel?'selected':''}>${esc(c.name)} — e.g. ${esc(String(c.sample).slice(0,28))}</option>`).join('');
+  const opt=(sel,none,skip)=>(none?`<option value="-" ${sel==='-'?'selected':''}>${none}</option>`:'')+d.cols.filter(c=>c.name!==skip).map(c=>`<option value="${esc(c.name)}" ${c.name===sel?'selected':''}>${esc(c.name)} — e.g. ${esc(String(c.sample).slice(0,28))}</option>`).join('');
   h+=`<details class="rd" ${SC.rdOpen?'open':''}><summary>Check what was read from the schedule</summary>
     <div class="maprow"><label>Indoor tag column <select data-map="iu">${d.iuName?'':'<option value="" selected>— choose —</option>'}${opt(d.iuName||'')}</select></label>
-    <label>Outdoor unit column <select data-map="ou">${opt(d.ouName||'-','— none (use group headings)')}</select></label>
+    <label>Outdoor unit column <select data-map="ou">${opt(d.ouName||'-','— none (use group headings)',d.iuName)}</select></label>
     ${d.map?'<button class="btn" data-map="auto">Detect columns again</button>':''}</div>
     <table><thead><tr><th>#</th><th>Indoor tag</th><th>Outdoor unit</th><th>Area</th><th class="n">Page</th></tr></thead><tbody>
     ${d.rows.slice(0,SC.showAll?1e9:15).map((r,i)=>`<tr class="${r.ou?'':'w'}"><td>${i+1}</td><td>${esc(r.iu)}</td><td>${esc(r.ou)||'—'}</td><td>${esc(r.area)}</td><td class="n">${r.page}</td></tr>`).join('')}</tbody></table>
