@@ -346,6 +346,13 @@ startxref
 #projname{font-size:12px;font-weight:500;color:#f3c9a3;background:rgba(180,105,47,.16);border:1px solid rgba(233,163,106,.3);border-radius:999px;padding:4px 12px;white-space:nowrap}
 #projname:empty{display:none}
 #dash .duser{color:#c9c4bb;font-size:12px;padding:0 4px;white-space:nowrap}
+#dash .sched{margin-top:14px;padding:12px 14px;border:1px dashed #dcd6cc;border-radius:10px;background:#faf9f6}
+#dash .sched .st{font-size:12px;font-weight:500;color:#5a626d;margin-bottom:8px}
+#dash .schedrow{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+#dash .pf .schedrow label.btn{display:inline-block;font-size:13px;font-weight:600;color:#fff;background:linear-gradient(180deg,#c47a3c,#a65e27);border-color:#8f4f1f;cursor:pointer}
+#dash .schedrow .sn{font-size:13px;color:#2b323b;word-break:break-word}
+#dash .schedrow .sn.muted{color:#7a828d}
+#dash .kv a{color:#a65e27;font-weight:500;text-decoration:underline;cursor:pointer}
 </style>
 
 <div id="dash" hidden>
@@ -390,6 +397,15 @@ startxref
       <label style="margin-top:10px" id="pfFileL">Drawing PDF (all floors + roof) — saved with the project, so you only upload it once
         <input type="file" id="pfFile" accept=".pdf"></label>
       <div class="small muted" id="pfFileNote"></div>
+      <div class="sched">
+        <div class="st">Equipment schedule (PDF) — saved with the project</div>
+        <div class="schedrow">
+          <label class="btn" id="pfSchedBtn">Upload equipment schedule<input type="file" id="pfSched" accept=".pdf,application/pdf" hidden></label>
+          <span class="sn muted" id="pfSchedName">No equipment schedule attached</span>
+          <button type="button" class="btn" id="pfSchedView" hidden>View</button>
+          <button type="button" class="btn" id="pfSchedDel" hidden>Remove</button>
+        </div>
+      </div>
       <div class="row"><button type="button" class="btn" id="pfCancel">Cancel</button><button class="btn primary" type="submit" id="pfSave">Create project</button></div>
     </form>
 
@@ -431,8 +447,13 @@ try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}ca
 const local={
   all:lAll,get:lGet,put:lPut,
   update:async(id,f)=>{const p=await lGet(id);if(p){Object.assign(p,f);await lPut(p)}},
-  del:async id=>{await lDel(id);await lDelFile(id).catch(()=>{})},
-  getFile:id=>lGetFile(id),putFile:lPutFile,delFile:id=>lDelFile(id).catch(()=>{})
+  del:async id=>{await lDel(id);await lDelFile(id).catch(()=>{});await lDelFile(id+'#sched').catch(()=>{})},
+  getFile:id=>lGetFile(id),putFile:lPutFile,delFile:id=>lDelFile(id).catch(()=>{}),
+  /* equipment schedule PDF: file in 'files' as <id>#sched, name/size on the project record */
+  schedAll:async()=>{const m={};for(const p of await lAll())if(p.sched)m[p.id]=p.sched;return m},
+  putSched:async(id,blob,name)=>{await lPutFile(id+'#sched',blob);const s={name,size:blob.size};await local.update(id,{sched:s});return s},
+  getSched:async id=>{const b=await lGetFile(id+'#sched');if(!b)throw new Error('the schedule file is missing');return b},
+  delSched:async id=>{await lDelFile(id+'#sched').catch(()=>{});await local.update(id,{sched:null})}
 };
 
 /* ---- shared store: Supabase (projects table + private 'drawings' bucket). Leave SB.url empty to use local only. ---- */
@@ -469,12 +490,15 @@ const fromRow=r=>r&&({id:r.id,name:r.name,ref:r.ref||'',client:r.client||'',site
 const ROWKEYS=['id','name','ref','client','site','notes','createdAt','updatedAt','openedAt','file','thumb','summary','state'];
 const pick=p=>Object.fromEntries(ROWKEYS.filter(k=>k in p).map(k=>[k,p[k]]));
 const fpath=id=>'drawings/'+encodeURIComponent(id)+'.pdf';
+const SCH='schedules';
+const schKey=(id,name)=>SCH+'/'+id+'__'+((String(name||'').replace(/\.pdf$/i,'').replace(/[^\w\-. ()]+/g,'_').replace(/^[_. ]+|[_. ]+$/g,'').slice(0,120)||'equipment-schedule')+'.pdf');
+const encKey=k=>k.split('/').map(encodeURIComponent).join('/');
 const cloud={
   all:async()=>(await (await sb('/rest/v1/projects?select=id,name,ref,client,site,notes,created_at,updated_at,opened_at,file,thumb,summary&order=updated_at.desc')).json()).map(fromRow),
   get:async id=>fromRow((await (await sb('/rest/v1/projects?select=*&id=eq.'+encodeURIComponent(id))).json())[0]),
   put:async p=>{await sb('/rest/v1/projects',{method:'POST',headers:{'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(toRow(pick(p)))})},
   update:async(id,f)=>{await sb('/rest/v1/projects?id=eq.'+encodeURIComponent(id),{method:'PATCH',headers:{'Content-Type':'application/json',Prefer:'return=minimal'},body:JSON.stringify(toRow(pick(f)))})},
-  del:async id=>{await sb('/rest/v1/projects?id=eq.'+encodeURIComponent(id),{method:'DELETE'});await cloud.delFile(id)},
+  del:async id=>{await sb('/rest/v1/projects?id=eq.'+encodeURIComponent(id),{method:'DELETE'});await cloud.delFile(id);await cloud.delSched(id).catch(()=>{})},
   /* PDFs: downloaded once per computer, then kept in this browser */
   getFile:async(id,size)=>{
     const b=await lGetFile(id).catch(()=>null);if(b&&(!size||b.size===size))return b;
@@ -484,11 +508,27 @@ const cloud={
   putFile:async(id,blob)=>{
     await sb('/storage/v1/object/'+fpath(id),{method:'POST',headers:{'Content-Type':'application/pdf','x-upsert':'true'},body:blob});
     await lPutFile(id,blob).catch(()=>{})},
-  delFile:async id=>{await sb('/storage/v1/object/drawings',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:[encodeURIComponent(id)+'.pdf']})}).catch(()=>{});await lDelFile(id).catch(()=>{})}
+  delFile:async id=>{await sb('/storage/v1/object/drawings',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:[encodeURIComponent(id)+'.pdf']})}).catch(()=>{});await lDelFile(id).catch(()=>{})},
+  /* equipment schedules: same private bucket, object schedules/<projectId>__<file name>.pdf (no database change needed) */
+  schedList:async search=>{
+    const r=await sb('/storage/v1/object/list/drawings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefix:SCH,limit:1000,offset:0,search:search||'',sortBy:{column:'name',order:'asc'}})});
+    const m={};for(const o of await r.json()){if(!o||!o.id||!o.name)continue;const i=o.name.indexOf('__');if(i<1)continue;
+      m[o.name.slice(0,i)]={name:o.name.slice(i+2),size:o.metadata&&o.metadata.size||0,key:SCH+'/'+o.name}}
+    return m},
+  schedAll:()=>cloud.schedList(''),
+  putSched:async(id,blob,name)=>{
+    const old=(await cloud.schedList(id+'__').catch(()=>({})))[id],key=schKey(id,name);
+    await sb('/storage/v1/object/drawings/'+encKey(key),{method:'POST',headers:{'Content-Type':'application/pdf','x-upsert':'true'},body:blob});
+    if(old&&old.key!==key)await sb('/storage/v1/object/drawings',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:[old.key]})}).catch(()=>{});
+    return {name:key.slice(SCH.length+id.length+3),size:blob.size,key}},
+  getSched:async id=>{const o=(await cloud.schedList(id+'__'))[id];if(!o)throw new Error('the schedule file is missing');
+    return (await sb('/storage/v1/object/authenticated/drawings/'+encKey(o.key))).blob()},
+  delSched:async id=>{const o=(await cloud.schedList(id+'__'))[id];
+    if(o)await sb('/storage/v1/object/drawings',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:[o.key]})})}
 };
 const S=CLOUD?cloud:local;
 
-let cur=null,loadedId=null,restoring=false,ours=false,manualFile=null,editId=null,saveAsFile=false,all=[];
+let cur=null,loadedId=null,restoring=false,ours=false,manualFile=null,editId=null,saveAsFile=false,all=[],scheds={},schedPick=null,schedRemove=false;
 
 /* ---- header additions ---- */
 const hdr=document.querySelector('header');
@@ -496,8 +536,10 @@ const bProj=document.createElement('button');bProj.className='btn';bProj.textCon
 const nameEl=document.createElement('span');nameEl.id='projname';
 const bSaveAs=document.createElement('button');bSaveAs.className='btn';bSaveAs.textContent='Save as project';bSaveAs.hidden=true;
 bSaveAs.onclick=()=>{showDash();openForm(null,true)};
-hdr.insertBefore(bProj,hdr.firstChild);hdr.querySelector('h1').after(nameEl);nameEl.after(bSaveAs);
-function setHdr(note){nameEl.textContent=cur?('Project: '+cur.name+(note?' · '+note:'')):'';bSaveAs.hidden=!!cur||!manualFile}
+const bSched=document.createElement('button');bSched.className='btn';bSched.textContent='Equipment schedule';bSched.hidden=true;
+bSched.onclick=()=>{if(cur)openSched(cur.id)};
+hdr.insertBefore(bProj,hdr.firstChild);hdr.querySelector('h1').after(nameEl);nameEl.after(bSaveAs);bSaveAs.after(bSched);
+function setHdr(note){nameEl.textContent=cur?('Project: '+cur.name+(note?' · '+note:'')):'';bSaveAs.hidden=!!cur||!manualFile;bSched.hidden=!(cur&&scheds[cur.id])}
 const status=(t,bad)=>{$('status').textContent=t;$('status').style.color=bad?'#c0362c':''};
 
 /* ---- read / write the calculator's state ---- */
@@ -631,14 +673,14 @@ async function render(){
   $('dnote').innerHTML=CLOUD?'Projects and drawings are shared with everyone who signs in, and stored privately in your Supabase project. Each computer downloads a drawing once and keeps a copy for fast opening.':$('dnote').innerHTML;
   if(!signedIn){all=[];$('dclose').hidden=true;$('dgrid').innerHTML='';$('dempty').hidden=true;$('dlocal').hidden=true;$('dcount').textContent='Sign in to see your team\'s projects';$('lgEmail').focus();return}
   $('dcount').textContent='Loading…';
-  try{all=await S.all()}catch(e){
+  try{const sp=S.schedAll().catch(e=>{console.warn('Schedules not loaded',e);return scheds});all=await S.all();scheds=await sp||{};setHdr()}catch(e){
     if(e instanceof SignedOut){msg(e.message,true);return render()}
     msg(CLOUD?'Could not load the shared projects — check your internet connection. ('+(e&&e.message||e)+')':'Projects cannot be saved in this browser (it may be in private/incognito mode). '+(e&&e.message||''),true);all=[]}
   if(CLOUD){const loc=await lAll().catch(()=>[]);$('dlocal').hidden=!loc.length;
     $('dlocalt').textContent=loc.length+' project'+(loc.length>1?'s are':' is')+' saved only in this browser ('+loc.map(p=>p.name).join(', ')+'). Upload them so everyone can see them.'}
   all.sort((a,b)=>(b.openedAt||b.updatedAt||0)-(a.openedAt||a.updatedAt||0));
   const q=$('dq').value.trim().toLowerCase();
-  const list=all.filter(p=>!q||[p.name,p.client,p.site,p.ref,p.file&&p.file.name].join(' ').toLowerCase().includes(q));
+  const list=all.filter(p=>!q||[p.name,p.client,p.site,p.ref,p.file&&p.file.name,scheds[p.id]&&scheds[p.id].name].join(' ').toLowerCase().includes(q));
   $('dcount').textContent=all.length+(all.length===1?' project':' projects');
   $('dempty').hidden=all.length>0;
   $('dgrid').innerHTML=list.map(p=>{const s=p.summary;
@@ -647,6 +689,7 @@ async function render(){
       <div class="cb" data-open><div class="cn">${esc(p.name)}</div><div class="muted small">${esc([p.client,p.site].filter(Boolean).join(' · '))||'&nbsp;'}</div>
       <div class="kv"><span>Job no.</span><span>${esc(p.ref)||'—'}</span>
       <span>Drawing</span><span>${p.file?esc(p.file.name)+' ('+(p.file.size/1048576).toFixed(1)+' MB)':'—'}</span>
+      <span>Equipment schedule</span><span>${scheds[p.id]?`<a data-sched title="Open the equipment schedule">${esc(scheds[p.id].name)}</a>`:'—'}</span>
       <span>Pages</span><span>${s?s.incl+' of '+s.pages+' ticked':'—'}</span>
       <span>Aircon / systems</span><span>${s?s.units+' / '+s.systems:'—'}</span>
       <span>Total pipe</span><span class="tot">${s?s.total.toFixed(2)+' m'+(s.unknown?' + ?':''):'—'}</span>
@@ -662,9 +705,42 @@ $('dgrid').addEventListener('click',async e=>{
     try{await S.del(id)}catch(err){msg('Could not delete: '+(err&&err.message||err),true);return}await delCache(id);if(cur&&cur.id===id){cur=null;loadedId=null;setHdr()}msg('Deleted "'+p.name+'".');render();return}
   if(e.target.closest('[data-edit]')){openForm(p);return}
   if(e.target.closest('[data-bak]')){backup(p);return}
+  if(e.target.closest('[data-sched]')){e.preventDefault();openSched(id);return}
   if(e.target.closest('[data-open]'))openProject(id);
 });
 
+async function openSched(id){
+  const say=(t,bad)=>$('dash').hidden?status(t,bad):msg(t,bad);
+  const w=window.open('','_blank');
+  try{if(w)w.document.title='Equipment schedule';}catch(e){}
+  say('Opening equipment schedule…');
+  try{const b=await S.getSched(id),u=URL.createObjectURL(new Blob([b],{type:'application/pdf'}));
+    if(w)w.location.href=u;else{const a=document.createElement('a');a.href=u;a.download=(scheds[id]&&scheds[id].name)||'equipment-schedule.pdf';document.body.appendChild(a);a.click();a.remove()}
+    setTimeout(()=>URL.revokeObjectURL(u),600000);say('')}
+  catch(e){try{w&&w.close()}catch(x){}say('Could not open the equipment schedule: '+(e&&e.message||e),true)}
+}
+const mb=n=>(n/1048576).toFixed(1)+' MB';
+function schedShow(){
+  const ex=editId&&scheds[editId],el=$('pfSchedName');
+  if(schedPick){el.textContent=schedPick.name+' ('+mb(schedPick.size)+') — uploads when you click '+$('pfSave').textContent;el.classList.remove('muted')}
+  else if(ex&&schedRemove){el.textContent=ex.name+' — will be removed when you save';el.classList.add('muted')}
+  else if(ex){el.textContent=ex.name+(ex.size?' ('+mb(ex.size)+')':'');el.classList.remove('muted')}
+  else{el.textContent='No equipment schedule attached';el.classList.add('muted')}
+  $('pfSchedBtn').firstChild.textContent=(ex&&!schedRemove)||schedPick?'Replace equipment schedule':'Upload equipment schedule';
+  $('pfSchedView').hidden=!(ex&&!schedPick&&!schedRemove);
+  $('pfSchedDel').hidden=!(schedPick||(ex&&!schedRemove));
+}
+$('pfSched').onchange=()=>{const f=$('pfSched').files[0];$('pfSched').value='';if(!f)return;
+  if(!(f.type==='application/pdf'||/\.pdf$/i.test(f.name))){alert('Please choose a PDF file for the equipment schedule.');return}
+  if(f.size>50*1048576){alert('That PDF is larger than 50 MB, which is the storage limit.');return}
+  schedPick=f;schedRemove=false;schedShow()};
+$('pfSchedDel').onclick=()=>{if(schedPick)schedPick=null;else schedRemove=true;schedShow()};
+$('pfSchedView').onclick=()=>{if(editId)openSched(editId)};
+async function saveSched(id){
+  if(schedPick){msg('Uploading equipment schedule '+schedPick.name+'…');scheds[id]=await S.putSched(id,schedPick,schedPick.name)}
+  else if(schedRemove){await S.delSched(id);delete scheds[id]}
+  schedPick=null;schedRemove=false;setHdr();
+}
 function openForm(p,fromCurrent){
   editId=p?p.id:null;saveAsFile=!!fromCurrent;
   $('dformt').textContent=p?'Edit project':'New project';$('pfSave').textContent=p?'Save changes':'Create project';
@@ -672,6 +748,7 @@ function openForm(p,fromCurrent){
   $('pfRef').value=p?p.ref||'':'';$('pfClient').value=p?p.client||'':'';$('pfSite').value=p?p.site||'':'';$('pfNotes').value=p?p.notes||'':'';
   $('pfFile').value='';$('pfFileL').hidden=!!p||saveAsFile;
   $('pfFileNote').textContent=saveAsFile&&manualFile?'The drawing you have open ('+manualFile.name+') and its current settings will be saved to this project.':p?'To change the drawing, open the project and use "Upload drawing (PDF)".':'';
+  schedPick=null;schedRemove=false;schedShow();
   $('dform').hidden=false;$('pfName').focus();
 }
 $('dnew').onclick=()=>openForm(null);$('dnew2').onclick=()=>openForm(null);
@@ -681,10 +758,13 @@ $('dform').onsubmit=async e=>{
   const meta={name,ref:$('pfRef').value.trim(),client:$('pfClient').value.trim(),site:$('pfSite').value.trim(),notes:$('pfNotes').value.trim()};
   try{
     if(editId){await S.update(editId,{...meta,updatedAt:Date.now()});if(cur&&cur.id===editId){cur.name=name;setHdr()}
+      try{await saveSched(editId)}catch(err){msg('Project saved, but the equipment schedule could not be saved: '+(err&&err.message||err),true);render();return}
       $('dform').hidden=true;msg('Saved "'+name+'".');render();return}
     const f=saveAsFile?manualFile:$('pfFile').files[0];
     const p={id:newId(),...meta,createdAt:Date.now(),updatedAt:Date.now(),openedAt:Date.now(),file:f?{name:f.name,size:f.size}:null,state:null,summary:null,thumb:''};
-    if(f){msg('Uploading '+f.name+'…');await S.putFile(p.id,f)}await S.put(p);msg('');$('dform').hidden=true;
+    if(f){msg('Uploading '+f.name+'…');await S.putFile(p.id,f)}await S.put(p);
+    let schedErr='';try{await saveSched(p.id)}catch(err){schedErr='Project created, but the equipment schedule could not be uploaded ('+(err&&err.message||err)+'). Use Edit to try again.'}
+    msg(schedErr,!!schedErr);$('dform').hidden=true;
     if(saveAsFile&&f&&window.__app&&window.__app.pages.length){cur={id:p.id,name};loadedId=p.id;manualFile=null;hideDash();await saveNow(true);buildCache(p.id,p.file);status(`Saved as project "${name}".`);return}
     openProject(p.id);
   }catch(err){msg('Could not save: '+(err&&err.message||err),true)}
@@ -695,6 +775,7 @@ const toB64=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res
 async function backup(p){
   msg('Preparing backup of "'+p.name+'"…');
   try{const full=await S.get(p.id)||p;const o={format:'acmv-pipe-project',version:1,...full,file:p.file?{name:p.file.name,size:p.file.size,data:await toB64(await S.getFile(p.id,p.file.size))}:null};
+    o.sched=scheds[p.id]?{name:scheds[p.id].name,data:await toB64(await S.getSched(p.id))}:null;
     const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(o)],{type:'application/json'}));
     a.download=(p.name.replace(/[^\w\- ]+/g,'').trim()||'project')+'.acmvproj';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
     msg('Backup downloaded: '+a.download+'. Keep it somewhere safe (e.g. the project folder or OneDrive).')}catch(e){msg('Backup failed: '+(e&&e.message||e),true)}
@@ -707,7 +788,9 @@ $('dimp').onchange=async()=>{
     if(exists&&!confirm(`Project "${exists.name}" already exists here. Replace it with the backup?`))o.id=newId();
     const p={id:String(o.id),name:String(o.name||'Restored project'),ref:o.ref||'',client:o.client||'',site:o.site||'',notes:o.notes||'',createdAt:o.createdAt||Date.now(),updatedAt:o.updatedAt||Date.now(),openedAt:Date.now(),
       file:blob?{name:String(o.file.name||'drawing.pdf'),size:blob.size}:null,state:o.state||null,summary:o.summary||null,thumb:typeof o.thumb==='string'?o.thumb:''};
-    if(blob){msg('Uploading drawing…');await S.putFile(p.id,blob)}await delCache(p.id);await S.put(p);if(loadedId===p.id)loadedId=null;msg('Restored "'+p.name+'".');render();
+    if(blob){msg('Uploading drawing…');await S.putFile(p.id,blob)}await delCache(p.id);await S.put(p);if(loadedId===p.id)loadedId=null;
+    if(o.sched&&o.sched.data){msg('Uploading equipment schedule…');const bin=atob(o.sched.data),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+      scheds[p.id]=await S.putSched(p.id,new Blob([u],{type:'application/pdf'}),String(o.sched.name||'equipment-schedule.pdf'))}msg('Restored "'+p.name+'".');render();
   }catch(e){msg('Could not restore: '+(e&&e.message||e),true)}
 };
 
@@ -731,7 +814,9 @@ $('dmove').onclick=async()=>{
   try{for(const p of loc){msg(`Uploading "${p.name}" (${ok+1} of ${loc.length})…`);
       const blob=await lGetFile(p.id).catch(()=>null);
       if(blob)await cloud.putFile(p.id,blob);
-      await cloud.put(p);await lDel(p.id);ok++}
+      await cloud.put(p);
+      if(p.sched){const sb2=await lGetFile(p.id+'#sched').catch(()=>null);if(sb2)await cloud.putSched(p.id,sb2,p.sched.name);await lDelFile(p.id+'#sched').catch(()=>{})}
+      await lDel(p.id);ok++}
     msg(ok+' project(s) uploaded to the shared list.')}
   catch(e){msg('Upload stopped: '+(e&&e.message||e)+(ok?` (${ok} uploaded)`:''),true)}
   finally{$('dmove').disabled=false;render()}
