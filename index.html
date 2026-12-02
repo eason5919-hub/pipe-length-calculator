@@ -369,6 +369,11 @@ startxref
 #schk .big{font-size:15px;font-weight:600;margin-top:6px}
 #schk .big.g{color:#166534}#schk .big.r{color:#b42318}
 #schk details{margin-top:10px}
+#schk details.sys{margin-top:6px;border:1px solid #efebe5;border-radius:8px;padding:6px 10px}
+#schk details.sys summary{font-weight:400;font-size:13px;color:#161b22}
+#schk details.sys td:first-child,#schk details.sys td:nth-child(2){white-space:nowrap}#schk details.sys td.n{white-space:nowrap}#schk details.sys th{text-transform:none}
+#schk tfoot td{border-top:1px solid #dcd6cc;border-bottom:0}
+#schk .big{color:#161b22}
 #schk summary{cursor:pointer;font-weight:600;font-size:12px;color:#5a626d}
 #schk table{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}
 #schk th,#schk td{text-align:left;padding:3px 5px;border-bottom:1px solid #efebe5;vertical-align:top}
@@ -1155,7 +1160,7 @@ function renderCheck(){
   if(!has&&!SC.loading){el.hidden=true;return}
   el.hidden=false;el.className='';
   const name=has?esc(scheds[cur.id].name):'';
-  const head=(extra)=>`<div class="sh"><b>Equipment schedule check</b><span class="sp"></span>${extra||''}<button class="btn" data-sc="view">Open schedule</button></div><div class="sf">${name}</div>`;
+  const head=(extra)=>`<div class="sh"><b>Systems — from the equipment schedule</b><span class="sp"></span>${extra||''}<button class="btn" data-sc="view">Open schedule</button></div><div class="sf">${name}</div>`;
   if(SC.loading){el.innerHTML=head()+'<p class="small muted" style="margin:6px 0 0">Reading the equipment schedule…</p>';return}
   if(SC.err){el.className='bad';el.innerHTML=head()+`<p style="margin:6px 0 0;color:#b42318">${esc(SC.err)}</p>`;return}
   if(!d)return;
@@ -1169,10 +1174,8 @@ function renderCheck(){
   const lead=readInfo(d);
   if(R.noModel||!window.__app.model){el.innerHTML=head()+lead+'<p class="small muted" style="margin:6px 0 0">Pick the aircon pipe line and tick the pages — the check runs on the results.</p>';return}
   const problems=nWrong+nNo+nMiss+nComp+R.extra.length+R.unnamed.length+R.dupes.length;
-  el.className=problems?'bad':'ok';
-  let h=head(`<button class="btn" data-sc="csv">Download check (CSV)</button>`)+lead;
-  h+=problems?`<div class="big r">✗ ${problems} thing${problems>1?'s':''} to check</div>`:`<div class="big g">✓ All ${d.rows.length} units match the schedule</div>`;
-  h+=`<div class="chips"><span class="chip g">✓ ${nOk} match</span>`+
+  el.className='';
+  let h=`<div class="chips"><span class="chip g">✓ ${nOk} match</span>`+
     (nWrong?`<span class="chip r">✗ ${nWrong} wrong compressor</span>`:'')+
     (nNo?`<span class="chip r">✗ ${nNo} not connected</span>`:'')+
     (nMiss?`<span class="chip r">✗ ${nMiss} not found on drawing</span>`:'')+
@@ -1205,16 +1208,72 @@ function renderCheck(){
   det+=sec('Same tag found more than once','y',['Aircon','Found on'],R.dupes.map(u=>row('w',u.hits[0].e.page.n,[esc(shortT(u.r.iu,P)),u.hits.map(x=>esc(x.e.page.floor)).join(', ')])));
   det+=`<div class="sec">Per outdoor unit</div><table><thead><tr><th>Outdoor unit</th><th class="n">Schedule</th><th class="n">On drawing</th><th class="n">Match</th><th></th></tr></thead><tbody>`+
     R.ou.map(o=>`<tr class="${o.ok===o.sched&&o.found?'':'x'}"><td>${esc(shortT(o.o,P))}</td><td class="n">${o.sched}</td><td class="n">${o.drawn}</td><td class="n">${o.ok}</td><td>${o.found?(o.ok===o.sched?'✓':'✗'):'compressor not found'}</td></tr>`).join('')+`</tbody></table>`;
-  h+=`<details class="pr" ${SC.open?'open':''}><summary>${problems?'Show what to check':'Show details'}</summary>${det}<p class="small muted" style="margin-top:6px">Click a row to go to that page. Rename a pipe end or set its type in the <b>Pipe ends</b> tab below; this check updates by itself.</p></details>`;
+  h+=`<div style="margin-top:8px">${det}</div><p class="small muted" style="margin-top:6px">Click a row to go to that page. Rename a pipe end or set its type in the <b>Pipe ends</b> tab below; this check updates by itself.</p></details>`;
   if(totalQ!==d.rows.length)h+=`<p class="small muted">Some schedule rows have QTY more than 1 (${totalQ} units on ${d.rows.length} rows).</p>`;
-  el.innerHTML=h;SC.last=R;
+  const issues=h;
+  /* main view: each system = one outdoor unit from the schedule and its aircon, with the pipe from each aircon to that compressor */
+  const SY=systemView(R);SC.sys=SY;
+  const f2=x=>x==null?'—':x.toFixed(2);
+  let o=head(`<button class="btn" data-sc="syscsv">Download (CSV)</button>`)+lead;
+  o+=`<div class="big">${SY.list.length} systems · ${SY.nAir} aircon · ${SY.nLen} with pipe length · <span style="color:#a65e27">${SY.tot.toFixed(2)} m</span> pipe</div>`;
+  if(SY.vUnknown)o+=`<div class="sf" style="color:#92400e">Vertical pipe is not counted yet — enter the <b>pipe height (m)</b> for each floor on the left.</div>`;
+  o+=`<div class="sf">Each system = one outdoor unit from the schedule and the aircon connected to it. Length = pipe from the aircon to its compressor (horizontal + vertical).</div>`;
+  o+=SY.list.map(S=>`<details class="sys" data-sys="${esc(S.ou)}" ${SC.sysOpen&&SC.sysOpen[S.ou]?'open':''}><summary><b>${esc(shortT(S.ou,P))}</b> · ${S.units.length} aircon · <b>${S.pipe.toFixed(2)} m</b> pipe${S.nLen<S.units.length?` <span class="muted">(${S.units.length-S.nLen} without length)</span>`:''}${S.comp?'':' <span class="muted">— compressor not found on drawing</span>'}</summary>
+    <table><thead><tr><th>Aircon</th><th>Floor</th><th class="n">Horiz. m</th><th class="n">Vert. m</th><th class="n">Total m</th></tr></thead><tbody>`+
+    S.units.map(x=>x.len?`<tr${x.pg?` data-pg="${x.pg}"`:''}><td>${esc(shortT(x.iu,P))}</td><td>${esc(x.floor)}</td><td class="n">${f2(x.len.h)}</td><td class="n">${x.len.vu?'?':f2(x.len.v)}</td><td class="n"><b>${x.len.vu?f2(x.len.h)+' + ?':f2(x.len.h+x.len.v)}</b></td></tr>`
+      :`<tr class="w"${x.pg?` data-pg="${x.pg}"`:''}><td>${esc(shortT(x.iu,P))}</td><td>${esc(x.floor||'')}</td><td colspan="3" class="muted">${esc(x.why)}</td></tr>`).join('')+
+    `</tbody><tfoot><tr><td colspan="4"><b>System pipe</b> <span class="muted">(shared pipe counted once)</span></td><td class="n"><b>${S.pipe.toFixed(2)}</b></td></tr></tfoot></table></details>`).join('');
+  o+=`<details class="pr" ${SC.open?'open':''}><summary class="muted">Issues and fixes (${problems})</summary>${issues}</details>`;
+  el.innerHTML=o;SC.last=R;
 }
-schkEl.addEventListener('toggle',e=>{if(e.target.tagName==='DETAILS'){if(e.target.classList.contains('rd'))SC.rdOpen=e.target.open;else SC.open=e.target.open}},true);
+/* route every scheduled aircon to the compressor of ITS system (from the schedule), over the drawing's pipes and riser links */
+function systemView(R){
+  const A=window.__app,m=A.model,d=SC.data;
+  const nk=e=>e.page.n+':'+e.node;
+  if(!(SC.rt&&SC.rt.m===m&&SC.rt.d===d&&SC.rt.names===JSON.stringify(A.G().names))){
+    const G=new Map(),EL=new Map(),add=(a,b,h,v,id)=>{(G.get(a)||G.set(a,[]).get(a)).push({to:b,h,v,id});(G.get(b)||G.set(b,[]).get(b)).push({to:a,h,v,id});EL.set(id,{h,v})};
+    for(const k of m.built)for(const j of k.nets)if(j.keep)for(const q of j.edges){const E=k.edges[q];add(k.p.n+':'+E.a,k.p.n+':'+E.b,E.m||0,0,k.p.n+':'+q)}
+    for(const r of m.risers)add(nk(r.A),nk(r.B),0,r.v,'R'+r.A.key+'|'+r.B.key);
+    const tagOf=new Map(R.comps.map(c=>[c.c.key,c.tag])),best=new Map();
+    for(const X of R.ouList){const src=m.comps.filter(c=>tagOf.get(c.key)===X);if(!src.length)continue;
+      const D=new Map(),H=[];const push=(c,n)=>{H.push([c,n]);let i=H.length-1;while(i){const p=(i-1)>>1;if(H[p][0]<=H[i][0])break;[H[p],H[i]]=[H[i],H[p]];i=p}};
+      const pop=()=>{const t=H[0],l=H.pop();if(H.length){H[0]=l;let i=0;for(;;){const a=2*i+1,b=a+1;let j=i;if(a<H.length&&H[a][0]<H[j][0])j=a;if(b<H.length&&H[b][0]<H[j][0])j=b;if(j===i)break;[H[j],H[i]]=[H[i],H[j]];i=j}}return t};
+      for(const c of src){const n=nk(c);D.set(n,{c:0,h:0,v:0,vu:false,prev:null});push(0,n)}
+      while(H.length){const [c,n]=pop(),q=D.get(n);if(c>q.c)continue;
+        for(const ed of G.get(n)||[]){const nc=c+ed.h+(ed.v||0),cur2=D.get(ed.to);if(!cur2||nc<cur2.c){D.set(ed.to,{c:nc,h:q.h+ed.h,v:q.v+(ed.v||0),vu:q.vu||ed.v===null,prev:[n,ed.id]});push(nc,ed.to)}}}
+      best.set(X,D)}
+    SC.rt={m,d,names:JSON.stringify(A.G().names),best,EL};
+  }
+  const {best,EL}=SC.rt;
+  const by=new Map(R.ouList.map(o=>[o,{ou:o,units:[],pipe:0,nLen:0,comp:best.has(o),edges:new Set()}]));
+  let vUnknown=false;
+  for(const u of R.units.values()){const S=by.get(u.r.ou);if(!S)continue;const D=best.get(u.r.ou);
+    let pick=null;for(const h of u.hits){const q=D&&D.get(nk(h.e));if(q&&(!pick||q.c<pick.q.c))pick={q,e:h.e}}
+    const first=u.hits[0];
+    if(pick){const {q,e}=pick;S.nLen++;if(q.vu)vUnknown=true;
+      let n=nk(e),p=q;while(p&&p.prev){S.edges.add(p.prev[1]);n=p.prev[0];p=D.get(n)}
+      S.units.push({iu:u.r.iu,floor:e.page.floor,pg:e.page.n,len:{h:q.h,v:q.v,vu:q.vu}})}
+    else S.units.push({iu:u.r.iu,floor:first?first.e.page.floor:'',pg:first?first.e.page.n:0,len:null,
+      why:!first?(u.textPages?'tag is on the drawing but no aircon pipe end next to it':'not found on the drawing'):!S.comp?'compressor of this system not found on the drawing':first.I?'on the drawing its pipe goes to '+first.I.src.name:'pipe not connected to the compressor on the drawing'})}
+  let tot=0,nAir=0,nLen=0;
+  for(const S of by.values()){for(const id of S.edges){const x=EL.get(id);S.pipe+=(x.h||0)+(x.v||0)}tot+=S.pipe;nAir+=S.units.length;nLen+=S.nLen;
+    S.units.sort((a,b)=>(a.len?0:1)-(b.len?0:1)||String(a.floor).localeCompare(String(b.floor),void 0,{numeric:true})||a.iu.localeCompare(b.iu,void 0,{numeric:true}))}
+  return {list:[...by.values()],tot,nAir,nLen,vUnknown};
+}
+function sysCsv(){const S=SC.sys,d=SC.data;if(!S||!d)return;const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+  const L=[['System (outdoor unit)','Aircon','Floor','Horizontal (m)','Vertical (m)','Total (m)','Note']];
+  for(const s of S.list){for(const x of s.units)L.push([s.ou,x.iu,x.floor,x.len?x.len.h.toFixed(2):'',x.len&&!x.len.vu?x.len.v.toFixed(2):'',x.len&&!x.len.vu?(x.len.h+x.len.v).toFixed(2):'',x.len?(x.len.vu?'vertical unknown - enter pipe heights':''):x.why]);
+    L.push([s.ou,'SYSTEM PIPE (shared pipe counted once)','','','',s.pipe.toFixed(2),''])}
+  L.push(['ALL SYSTEMS','','','','',S.tot.toFixed(2),'']);
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF'+L.map(l=>l.map(q).join(',')).join('\r\n')],{type:'text/csv'}));
+  a.download=((cur&&cur.name)||'project').replace(/[^\w\- ]+/g,'').trim()+' - systems.csv';document.body.appendChild(a);a.click();a.remove()}
+schkEl.addEventListener('toggle',e=>{if(e.target.tagName==='DETAILS'){const t=e.target;if(t.classList.contains('rd'))SC.rdOpen=t.open;else if(t.classList.contains('sys')){(SC.sysOpen=SC.sysOpen||{})[t.dataset.sys]=t.open}else if(t.classList.contains('pr'))SC.open=t.open}},true);
 schkEl.addEventListener('click',async e=>{
   const mb2=e.target.closest('button[data-map]');if(mb2){if(mb2.dataset.map==='all'){SC.showAll=true;renderCheck()}else if(mb2.dataset.map==='auto')remap(null);return}
   const b=e.target.closest('[data-sc],[data-fix],[data-undo],tr[data-pg]');if(!b)return;
   if(b.dataset.sc==='view'){if(cur)openSched(cur.id);return}
   if(b.dataset.sc==='csv'){checkCsv();return}
+  if(b.dataset.sc==='syscsv'){sysCsv();return}
   if(b.dataset.fix){const A=window.__app;A.G().names[b.dataset.fix]=b.dataset.tag;A.recompute();queueSave();return}
   if(b.dataset.sc==='allauto'){e.preventDefault();SC.showAllAuto=true;renderCheck();return}
   if(b.dataset.sc==='resetcomp'){const A=window.__app,AN=SC.autoNamed||{};
